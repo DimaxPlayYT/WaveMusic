@@ -1,0 +1,279 @@
+package com.wavemusic.ui
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.wavemusic.WaveApp
+import com.wavemusic.data.FolderStore
+import com.wavemusic.data.model.Favorite
+import com.wavemusic.data.model.Playlist
+import com.wavemusic.data.model.PlaylistTrack
+import com.wavemusic.data.model.Track
+import com.wavemusic.localmusic.LocalImporter
+import com.wavemusic.recommendations.TrackStats
+import com.wavemusic.recommendations.WaveRecommender
+import com.wavemusic.player.PlayerUiState
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+enum class WaveMood(val label: String, val exploreRatio: Double) {
+    Familiar("Знакомое", 0.10),
+    Balanced("Баланс", 0.25),
+    Discover("Новое", 0.50),
+}
+
+sealed interface UiDialog {
+    data class AddToPlaylist(val trackId: String) : UiDialog
+    data class EditTrack(val track: Track) : UiDialog
+    data class RemoveTrack(val track: Track) : UiDialog
+    data class EditPlaylist(val playlist: Playlist?, val addTrackId: String? = null) : UiDialog
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
+    private val waveApp = app as WaveApp
+    private val db = waveApp.db
+    val player = waveApp.player
+    private val importer = LocalImporter(app, db.trackDao())
+    private val folderStore = FolderStore(app)
+
+    private fun <T> Flow<T>.state(initial: T) =
+        stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
+
+    val tracks: StateFlow<List<Track>> = db.trackDao().observeAll().state(emptyList())
+    val tracksCount: StateFlow<Int> = db.trackDao().observeCount().state(0)
+    val likedCount: StateFlow<Int> = db.favoriteDao().observeLikedCount().state(0)
+    val historyCount: StateFlow<Int> = db.historyDao().observeCount().state(0)
+    val likedIds: StateFlow<Set<String>> = db.favoriteDao().observeLikedIds().map { it.toSet() }.state(emptySet())
+    val likedTracks: StateFlow<List<Track>> = db.favoriteDao().observeLikedTracks().state(emptyList())
+    val recentTracks: StateFlow<List<Track>> = db.historyDao().observeRecentTracks().state(emptyList())
+    val frequentTracks: StateFlow<List<Track>> = db.historyDao().observeFrequentTracks().state(emptyList())
+    val playlists: StateFlow<List<Playlist>> = db.playlistDao().observeAll().state(emptyList())
+    val playlistCounts: StateFlow<Map<String, Int>> =
+        db.playlistDao().observeCounts().map { l -> l.associate { it.playlistId to it.cnt } }.state(emptyMap())
+    val folders: StateFlow<Set<String>> = folderStore.folders.state(emptySet())
+
+    val openPlaylistId = MutableStateFlow<String?>(null)
+    val playlistTracks: StateFlow<List<Track>> = openPlaylistId.flatMapLatest { id ->
+        if (id == null) emptyFlow() else db.playlistDao().observeTracks(id)
+    }.state(emptyList())
+
+    val dislikedIds: StateFlow<Set<String>> = db.favoriteDao().observeDislikedIds().map { it.toSet() }.state(emptySet())
+
+    val query = MutableStateFlow("")
+    val searchResults: StateFlow<List<Track>> = query.flatMapLatest { q ->
+        if (q.isBlank()) emptyFlow() else db.trackDao().search(q.trim().lowercase())
+    }.state(emptyList())
+
+    val importMessage = MutableStateFlow<String?>(null)
+    val dialog = MutableStateFlow<UiDialog?>(null)
+
+    // ---------- воспроизведение ----------
+    fun play(list: List<Track>, index: Int) {
+        waveActive.value = false
+        player.play(list, index)
+    }
+
+    // ---------- Моя волна ----------
+    private val recommender = WaveRecommender()
+    val waveActive = MutableStateFlow(false)
+    val waveMood = MutableStateFlow(WaveMood.Balanced)
+    val isOnline: StateFlow<Boolean> = waveApp.network.online
+    private var refilling = false
+
+    init {
+        // автопродолжение: когда в очереди волны остаётся мало треков, дополняем её
+        viewModelScope.launch {
+            player.state.collect { st -> if (waveActive.value) maybeRefill(st) }
+        }
+    }
+
+    private fun maybeRefill(st: PlayerUiState) {
+        if (refilling || st.queue.isEmpty() || st.currentIndex < 0) return
+        if (st.queue.size - st.currentIndex > 4) return
+        refilling = true
+        viewModelScope.launch {
+            try {
+                val recent = st.queue.takeLast(15).map { it.id }.toSet()
+                var batch = buildWave(20, recent)
+                if (batch.isEmpty()) batch = buildWave(20, st.current?.id?.let { setOf(it) } ?: emptySet())
+                if (batch.isNotEmpty()) player.append(batch)
+            } finally {
+                refilling = false
+            }
+        }
+    }
+
+    private suspend fun loadStats(): Map<String, TrackStats> = withContext(Dispatchers.IO) {
+        val map = HashMap<String, TrackStats>()
+        for (h in db.historyDao().stats()) {
+            map[h.trackId] = TrackStats(plays = h.plays, skips = h.skips, listenedMs = h.listened, lastPlayed = h.lastPlayed)
+        }
+        for (f in db.favoriteDao().all()) {
+            val cur = map[f.trackId] ?: TrackStats()
+            map[f.trackId] = cur.copy(liked = f.liked, disliked = !f.liked)
+        }
+        for (m in db.playlistDao().membership()) {
+            val cur = map[m.trackId] ?: TrackStats()
+            map[m.trackId] = cur.copy(playlists = m.c)
+        }
+        map
+    }
+
+    /** Без интернета в кандидаты попадают только локальные и скачанные композиции; вкус считается по всей истории. */
+    private suspend fun buildWave(count: Int, exclude: Set<String>): List<Track> = withContext(Dispatchers.IO) {
+        val all = db.trackDao().getAll()
+        val candidates = if (isOnline.value) all else all.filter { it.availableOffline }
+        recommender.recommend(candidates, all, loadStats(), count, exclude, waveMood.value.exploreRatio)
+    }
+
+    fun startWave() {
+        viewModelScope.launch {
+            val batch = buildWave(30, emptySet())
+            if (batch.isEmpty()) {
+                importMessage.value = "Для волны нет подходящих композиций"
+                return@launch
+            }
+            waveActive.value = true
+            player.playWave(batch)
+        }
+    }
+
+    /** «Не рекомендовать»: трек больше не попадёт в волну; если он играет — сразу следующий. */
+    fun waveDislikeCurrent() {
+        val st = player.state.value
+        val cur = st.current ?: return
+        val index = st.currentIndex
+        viewModelScope.launch {
+            db.favoriteDao().set(Favorite(cur.id, liked = false))
+            player.removeFromQueue(index)
+        }
+    }
+
+    fun toggleDislike(trackId: String) {
+        viewModelScope.launch {
+            if (trackId in dislikedIds.value) db.favoriteDao().remove(trackId)
+            else db.favoriteDao().set(Favorite(trackId, liked = false))
+        }
+    }
+
+    // ---------- импорт ----------
+    private fun runImport(block: suspend ((Int, Int) -> Unit) -> Int) {
+        viewModelScope.launch {
+            importMessage.value = "Обработка…"
+            val added = runCatching {
+                block { done, total -> importMessage.value = "Обработано: $done из $total" }
+            }.getOrElse { -1 }
+            importMessage.value = when {
+                added < 0 -> "Не удалось прочитать выбранные файлы или папку"
+                added == 0 -> "Новых композиций нет"
+                else -> "Добавлено: $added"
+            }
+        }
+    }
+
+    fun importFiles(uris: List<Uri>) {
+        if (uris.isNotEmpty()) runImport { p -> importer.importFiles(uris, p) }
+    }
+
+    fun addFolder(uri: Uri) {
+        viewModelScope.launch { folderStore.add(uri.toString()) }
+        runImport { p -> importer.scanFolder(uri, p) }
+    }
+
+    fun rescanFolders() = runImport { p ->
+        var total = 0
+        for (f in folderStore.folders.first()) total += importer.scanFolder(Uri.parse(f), p)
+        total
+    }
+
+    // ---------- избранное ----------
+    fun toggleLike(trackId: String) {
+        viewModelScope.launch {
+            if (trackId in likedIds.value) db.favoriteDao().remove(trackId)
+            else db.favoriteDao().set(Favorite(trackId))
+        }
+    }
+
+    // ---------- плейлисты ----------
+    fun savePlaylist(existing: Playlist?, name: String, description: String, addTrackId: String?) {
+        viewModelScope.launch {
+            val pl = existing?.copy(name = name, description = description.ifBlank { null })
+                ?: Playlist(UUID.randomUUID().toString(), name, description.ifBlank { null })
+            db.playlistDao().upsert(pl)
+            if (addTrackId != null) addToPlaylist(pl.id, addTrackId)
+        }
+    }
+
+    fun deletePlaylist(id: String) {
+        viewModelScope.launch { db.playlistDao().delete(id) }
+    }
+
+    fun addToPlaylist(playlistId: String, trackId: String) {
+        viewModelScope.launch {
+            val dao = db.playlistDao()
+            dao.addTrack(PlaylistTrack(playlistId, trackId, dao.maxPosition(playlistId) + 1))
+        }
+    }
+
+    fun removeFromPlaylist(playlistId: String, trackId: String) {
+        viewModelScope.launch { db.playlistDao().removeTrack(playlistId, trackId) }
+    }
+
+    fun movePlaylistTrack(playlistId: String, trackId: String, delta: Int) {
+        viewModelScope.launch {
+            val dao = db.playlistDao()
+            val entries = dao.entries(playlistId)
+            val i = entries.indexOfFirst { it.trackId == trackId }
+            val j = i + delta
+            if (i < 0 || j !in entries.indices) return@launch
+            val reordered = entries.toMutableList().apply { add(j, removeAt(i)) }
+            reordered.forEachIndexed { idx, e -> dao.setPosition(playlistId, e.trackId, idx) }
+        }
+    }
+
+    // ---------- управление треками ----------
+    fun editTrack(track: Track, title: String, artist: String, album: String, newCover: Uri?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cover = newCover?.let { importer.saveCoverFromUri(it) } ?: track.coverUri
+            val t = title.trim().ifEmpty { track.title }
+            val a = artist.trim().ifEmpty { null }
+            val al = album.trim().ifEmpty { null }
+            db.trackDao().updateInfo(track.id, t, a, al, cover, Track.buildSearchKey(t, a, al))
+        }
+    }
+
+    /** Убирает композицию из библиотеки приложения. Оригинальный файл на телефоне не затрагивается. */
+    fun removeFromLibrary(trackId: String) {
+        viewModelScope.launch { db.trackDao().delete(trackId) }
+    }
+
+    fun relink(trackId: String, uri: Uri) {
+        runCatching {
+            app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        viewModelScope.launch {
+            runCatching { db.trackDao().updateUri(trackId, uri.toString()) }
+            player.clearError()
+            importMessage.value = "Расположение файла обновлено. Запустите трек снова."
+        }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch { db.historyDao().clear() }
+    }
+}
