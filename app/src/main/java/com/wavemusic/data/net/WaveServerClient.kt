@@ -141,9 +141,7 @@ class WaveServerClient(private val context: Context) {
             .apply()
     }
 
-    private suspend fun firstConfig(): ServerConfig = config.run {
-        kotlinx.coroutines.flow.first()
-    }
+    private suspend fun firstConfig(): ServerConfig = config.first()
 
     private fun normalize(url: String): String {
         val normalized = url.trim().trimEnd('/')
