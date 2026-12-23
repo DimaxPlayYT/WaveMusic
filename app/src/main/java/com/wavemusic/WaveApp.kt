@@ -34,6 +34,9 @@ class WaveApp : Application() {
             db.sourceDao().insertIfAbsent(
                 MusicSource(LocalCatalogProvider.SOURCE_ID, "Моя музыка", allowsOfflineStorage = true)
             )
+            db.sourceDao().insertIfAbsent(
+                MusicSource("wave_server", "Сервер Wave", allowsOfflineStorage = false)
+            )
         }
     }
 }

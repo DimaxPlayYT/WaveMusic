@@ -151,7 +151,10 @@ class PlayerController(
                 .setTitle(title)
                 .setArtist(artistName)
                 .setAlbumTitle(albumTitle)
-                .setArtworkUri(coverUri?.let { Uri.fromFile(File(it)) })
+                .setArtworkUri(coverUri?.let {
+                    if (it.startsWith("http://") || it.startsWith("https://")) Uri.parse(it)
+                    else Uri.fromFile(File(it))
+                })
                 .build()
         )
         .build()

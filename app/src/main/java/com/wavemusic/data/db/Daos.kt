@@ -37,6 +37,9 @@ interface TrackDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(tracks: List<Track>): List<Long>
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(tracks: List<Track>)
+
     @Query("UPDATE tracks SET title = :title, artistName = :artist, albumTitle = :album, coverUri = :cover, searchKey = :key WHERE id = :id")
     suspend fun updateInfo(id: String, title: String, artist: String?, album: String?, cover: String?, key: String)
 

@@ -7,6 +7,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.wavemusic.WaveApp
 import com.wavemusic.data.FolderStore
+import com.wavemusic.data.net.ServerConfig
+import com.wavemusic.data.net.WaveServerClient
 import com.wavemusic.data.model.Favorite
 import com.wavemusic.data.model.Playlist
 import com.wavemusic.data.model.PlaylistTrack
@@ -50,6 +52,10 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     val player = waveApp.player
     private val importer = LocalImporter(app, db.trackDao())
     private val folderStore = FolderStore(app)
+    private val serverClient = WaveServerClient(app)
+    val serverConfig: StateFlow<ServerConfig> =
+        serverClient.config.state(ServerConfig())
+    val serverStatus = MutableStateFlow<String?>(null)
 
     private fun <T> Flow<T>.state(initial: T) =
         stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
@@ -99,6 +105,66 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
         // автопродолжение: когда в очереди волны остаётся мало треков, дополняем её
         viewModelScope.launch {
             player.state.collect { st -> if (waveActive.value) maybeRefill(st) }
+        }
+        viewModelScope.launch { syncServerCatalog() }
+    }
+
+    suspend fun syncServerCatalog() {
+        val cfg = serverConfig.value
+        if (cfg.baseUrl.isEmpty() || cfg.token.isEmpty()) return
+        try {
+            val tracks = serverClient.tracks()
+                .map { serverClient.toTrack(it, cfg.baseUrl) }
+            db.trackDao().upsertAll(tracks)
+            serverStatus.value = "Сервер: синхронизировано треков — ${tracks.size}"
+        } catch (e: Exception) {
+            serverStatus.value = e.message ?: "Не удалось синхронизировать сервер"
+        }
+    }
+
+    fun connectServer(baseUrl: String) {
+        viewModelScope.launch {
+            serverStatus.value = "Проверка сервера…"
+            try {
+                val name = serverClient.ping(baseUrl)
+                serverClient.setBaseUrl(baseUrl)
+                serverStatus.value = "Сервер найден: $name"
+            } catch (e: Exception) {
+                serverStatus.value = e.message ?: "Сервер недоступен"
+            }
+        }
+    }
+
+    fun loginServer(baseUrl: String, username: String, password: String) {
+        viewModelScope.launch {
+            serverStatus.value = "Вход…"
+            try {
+                serverClient.login(baseUrl, username, password)
+                serverStatus.value = "Вход выполнен"
+                syncServerCatalog()
+            } catch (e: Exception) {
+                serverStatus.value = e.message ?: "Не удалось войти"
+            }
+        }
+    }
+
+    fun registerServer(baseUrl: String, username: String, password: String, inviteCode: String) {
+        viewModelScope.launch {
+            serverStatus.value = "Регистрация…"
+            try {
+                serverClient.register(baseUrl, username, password, inviteCode)
+                serverStatus.value = "Аккаунт создан"
+                syncServerCatalog()
+            } catch (e: Exception) {
+                serverStatus.value = e.message ?: "Не удалось создать аккаунт"
+            }
+        }
+    }
+
+    fun logoutServer() {
+        viewModelScope.launch {
+            serverClient.logout()
+            serverStatus.value = "Вы вышли из сервера"
         }
     }
 

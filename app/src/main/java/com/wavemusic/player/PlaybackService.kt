@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
@@ -16,7 +17,16 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        val prefs = getSharedPreferences("wave_server_playback", MODE_PRIVATE)
+        val token = prefs.getString("token", null)
+        val httpFactory = DefaultHttpDataSource.Factory()
+        if (!token.isNullOrBlank()) {
+            httpFactory.setDefaultRequestProperties(mapOf("Authorization" to "Bearer $token"))
+        }
         val player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(
+                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(httpFactory)
+            )
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)

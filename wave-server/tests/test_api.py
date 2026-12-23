@@ -1,0 +1,119 @@
+import math
+import struct
+import tempfile
+import time
+import wave
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from wave_server.main import create_app
+from wave_server.scanner import fix_mojibake
+
+
+def make_wav(path: Path, seconds=1.0):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000)
+        n = int(8000 * seconds)
+        w.writeframes(b"".join(struct.pack("<h", int(12000 * math.sin(i / 10))) for i in range(n)))
+
+
+def test_everything():
+    tmp = Path(tempfile.mkdtemp())
+    music = tmp / "music"
+    make_wav(music / "Михаил Круг - Владимирский централ.wav")
+    make_wav(music / "Альбом" / "plain_track.wav", 2.0)
+    cfg = {"music_dir": str(music), "data_dir": str(tmp / "data"), "invite_code": "INV123",
+           "name": "Test", "scan_interval_minutes": 10}
+    app = create_app(cfg)
+    with TestClient(app) as c:
+        for _ in range(50):
+            if not c.get("/api/ping").json().get("x") and not app.state.scanner.status["running"]:
+                break
+            time.sleep(0.1)
+        assert c.get("/api/ping").json()["has_users"] is False
+        assert c.get("/api/tracks").status_code == 401
+
+        # регистрация: первый — админ, второй только по коду
+        r = c.post("/api/auth/register", json={"username": "gleb", "password": "secret1"})
+        assert r.status_code == 200 and r.json()["is_admin"] is True
+        tok = r.json()["token"]
+        H = {"Authorization": f"Bearer {tok}"}
+        assert c.post("/api/auth/register", json={"username": "x_user", "password": "secret1"}).status_code == 403
+        r2 = c.post("/api/auth/register", json={"username": "friend", "password": "secret1", "invite_code": "INV123"})
+        assert r2.status_code == 200 and r2.json()["is_admin"] is False
+        assert c.post("/api/auth/login", json={"username": "gleb", "password": "bad"}).status_code == 401
+        assert c.post("/api/auth/login", json={"username": "GLEB", "password": "secret1"}).status_code == 200
+
+        # каталог
+        d = c.get("/api/tracks", headers=H).json()
+        assert d["total"] == 2, d
+        by_title = {t["title"]: t for t in d["tracks"]}
+        krug = by_title["Владимирский централ"]
+        assert krug["artist"] == "Михаил Круг"
+        assert krug["duration_ms"] and 900 < krug["duration_ms"] < 1100
+        assert c.get("/api/search", params={"q": "КРУГ"}, headers=H).json()["tracks"][0]["id"] == krug["id"]
+
+        # стриминг и Range
+        full = c.get(f"/api/tracks/{krug['id']}/stream", headers=H)
+        assert full.status_code == 200 and full.headers["accept-ranges"] == "bytes"
+        size = len(full.content)
+        part = c.get(f"/api/tracks/{krug['id']}/stream", headers={**H, "Range": "bytes=100-199"})
+        assert part.status_code == 206 and len(part.content) == 100
+        assert part.headers["content-range"] == f"bytes 100-199/{size}"
+        assert part.content == full.content[100:200]
+        tail = c.get(f"/api/tracks/{krug['id']}/stream", headers={**H, "Range": "bytes=-50"})
+        assert tail.status_code == 206 and tail.content == full.content[-50:]
+        assert c.get(f"/api/tracks/{krug['id']}/stream", headers={**H, "Range": "bytes=999999-"}).status_code == 416
+        assert c.get(f"/api/tracks/{krug['id']}/stream").status_code == 401
+        assert c.get("/api/tracks/nope/stream", headers=H).status_code == 404
+        assert c.get(f"/api/tracks/{krug['id']}/cover", headers=H).status_code == 404
+
+        # лайки — у каждого пользователя свои
+        assert c.put(f"/api/likes/{krug['id']}", json={"liked": True}, headers=H).status_code == 200
+        assert c.get("/api/likes", headers=H).json()["likes"][0]["liked"] is True
+        H2 = {"Authorization": f"Bearer {r2.json()['token']}"}
+        assert c.get("/api/likes", headers=H2).json()["likes"] == []
+
+        # история и статистика, повтор не дублируется
+        e = {"track_id": krug["id"], "played_at": 1000, "listened_ms": 5000, "skipped": False}
+        c.post("/api/history", json={"entries": [e, {**e, "played_at": 2000, "skipped": True}]}, headers=H)
+        c.post("/api/history", json={"entries": [e]}, headers=H)
+        st = c.get("/api/history/stats", headers=H).json()["stats"][0]
+        assert st["plays"] == 2 and st["skips"] == 1 and st["last_played"] == 2000
+
+        # плейлисты: порядок, дубликаты, чужой плейлист
+        ids = [t["id"] for t in d["tracks"]]
+        p = c.put("/api/playlists/pl-1", json={"name": "Мой", "track_ids": ids[::-1] + [ids[0]]}, headers=H).json()
+        assert p["track_ids"] == ids[::-1]
+        assert c.put("/api/playlists/pl-1", json={"name": "Чужой"}, headers=H2).status_code == 404
+        assert len(c.get("/api/playlists", headers=H).json()["playlists"]) == 1
+        assert c.get("/api/playlists", headers=H2).json()["playlists"] == []
+        c.delete("/api/playlists/pl-1", headers=H)
+        assert c.get("/api/playlists", headers=H).json()["playlists"] == []
+
+        # пересканирование: удалённый файл пропадает, лайк на месте, новый файл появляется
+        (music / "Альбом" / "plain_track.wav").unlink()
+        make_wav(music / "new_song.wav")
+        assert c.post("/api/scan", headers=H).json()["started"] is True
+        assert c.post("/api/scan", headers=H2).status_code == 403
+        for _ in range(50):
+            if not app.state.scanner.status["running"]:
+                break
+            time.sleep(0.1)
+        titles = {t["title"] for t in c.get("/api/tracks", headers=H).json()["tracks"]}
+        assert titles == {"Владимирский централ", "new_song"}, titles
+        assert len(c.get("/api/likes", headers=H).json()["likes"]) == 1
+
+        # выход
+        assert c.post("/api/auth/logout", headers=H).status_code == 200
+        assert c.get("/api/me", headers=H).status_code == 401
+
+
+def test_mojibake():
+    garbled = "Михаил Круг".encode("cp1251").decode("latin-1")
+    assert fix_mojibake(garbled) == "Михаил Круг"
+    assert fix_mojibake("Beyoncé") == "Beyoncé"
+    assert fix_mojibake("Mötley Crüe") == "Mötley Crüe"
+    assert fix_mojibake("Михаил Круг") == "Михаил Круг"
