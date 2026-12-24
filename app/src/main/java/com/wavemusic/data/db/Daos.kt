@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import com.wavemusic.data.model.Download
 import com.wavemusic.data.model.Favorite
 import com.wavemusic.data.model.ListeningHistory
 import com.wavemusic.data.model.MusicSource
@@ -37,9 +38,6 @@ interface TrackDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(tracks: List<Track>): List<Long>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertAll(tracks: List<Track>)
-
     @Query("UPDATE tracks SET title = :title, artistName = :artist, albumTitle = :album, coverUri = :cover, searchKey = :key WHERE id = :id")
     suspend fun updateInfo(id: String, title: String, artist: String?, album: String?, cover: String?, key: String)
 
@@ -47,6 +45,36 @@ interface TrackDao {
     suspend fun updateUri(id: String, uri: String)
 
     @Query("DELETE FROM tracks WHERE id = :id")
+    suspend fun delete(id: String)
+
+    @Query("SELECT id FROM tracks WHERE sourceId = 'server'")
+    suspend fun serverTrackIds(): List<String>
+
+    @Query("UPDATE tracks SET title = :title, artistName = :artist, albumTitle = :album, genre = :genre, year = :year, durationMs = :duration, searchKey = :key WHERE id = :id")
+    suspend fun updateServerMeta(id: String, title: String, artist: String?, album: String?, genre: String?, year: Int?, duration: Long?, key: String)
+
+    @Query("DELETE FROM tracks WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
+
+    @Query("DELETE FROM tracks WHERE sourceId = 'server'")
+    suspend fun deleteServerTracks()
+
+    @Query("UPDATE tracks SET availableOffline = :offline WHERE id = :id")
+    suspend fun setOffline(id: String, offline: Boolean)
+}
+
+@Dao
+interface DownloadDao {
+    @Query("SELECT * FROM downloads")
+    fun observeAll(): Flow<List<Download>>
+
+    @Query("SELECT t.* FROM tracks t JOIN downloads d ON d.trackId = t.id WHERE d.status = 'DONE' ORDER BY t.title")
+    fun observeDoneTracks(): Flow<List<Track>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(download: Download)
+
+    @Query("DELETE FROM downloads WHERE trackId = :id")
     suspend fun delete(id: String)
 }
 
@@ -60,6 +88,12 @@ interface PlaylistDao {
 
     @Query("SELECT t.* FROM tracks t JOIN playlist_tracks p ON p.trackId = t.id WHERE p.playlistId = :id ORDER BY p.position")
     fun observeTracks(id: String): Flow<List<Track>>
+
+    @Query("SELECT * FROM playlists")
+    suspend fun all(): List<Playlist>
+
+    @Query("SELECT * FROM playlists WHERE id = :id")
+    suspend fun get(id: String): Playlist?
 
     @Query("SELECT trackId, COUNT(*) AS c FROM playlist_tracks GROUP BY trackId")
     suspend fun membership(): List<TrackPlaylistCount>

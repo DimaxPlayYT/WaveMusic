@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.wavemusic.data.model.Track
 import com.wavemusic.player.PlayerUiState
+import com.wavemusic.ui.theme.glass
 
 @Composable
 fun EmptyState(title: String, hint: String, modifier: Modifier = Modifier) {
@@ -55,6 +56,11 @@ data class TrackMenu(
     val disliked: Boolean,
     val onToggleDislike: () -> Unit,
     val onAddToPlaylist: () -> Unit,
+    /** true — трек с сервера: правка и удаление из библиотеки недоступны, но можно скачать. */
+    val isServer: Boolean,
+    val downloaded: Boolean,
+    val onDownload: () -> Unit,
+    val onDeleteDownload: () -> Unit,
     val onEdit: () -> Unit,
     val onRemove: () -> Unit,
 )
@@ -99,8 +105,13 @@ fun TrackRow(
                         onClick = { open = false; menu.onToggleDislike() },
                     )
                     DropdownMenuItem(text = { Text("В плейлист") }, onClick = { open = false; menu.onAddToPlaylist() })
-                    DropdownMenuItem(text = { Text("Редактировать") }, onClick = { open = false; menu.onEdit() })
-                    DropdownMenuItem(text = { Text("Удалить из библиотеки") }, onClick = { open = false; menu.onRemove() })
+                    if (menu.isServer) {
+                        if (menu.downloaded) DropdownMenuItem(text = { Text("Удалить загрузку") }, onClick = { open = false; menu.onDeleteDownload() })
+                        else DropdownMenuItem(text = { Text("Скачать на телефон") }, onClick = { open = false; menu.onDownload() })
+                    } else {
+                        DropdownMenuItem(text = { Text("Редактировать") }, onClick = { open = false; menu.onEdit() })
+                        DropdownMenuItem(text = { Text("Удалить из библиотеки") }, onClick = { open = false; menu.onRemove() })
+                    }
                 }
             }
         }
@@ -112,7 +123,7 @@ fun MiniPlayer(state: PlayerUiState, onToggle: () -> Unit, onOpen: () -> Unit, m
     val current = state.current
     Row(
         modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+            .glass(RoundedCornerShape(18.dp))
             .clickable(enabled = current != null, onClick = onOpen)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

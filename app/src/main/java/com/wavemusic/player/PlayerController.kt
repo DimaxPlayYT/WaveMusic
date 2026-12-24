@@ -3,6 +3,7 @@ package com.wavemusic.player
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.os.Bundle
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
@@ -122,7 +123,7 @@ class PlayerController(
                     id = m.mediaId,
                     title = m.mediaMetadata.title?.toString() ?: "Без названия",
                     artist = m.mediaMetadata.artist?.toString(),
-                    cover = m.mediaMetadata.artworkUri?.path,
+                    cover = m.mediaMetadata.extras?.getString("cover") ?: m.mediaMetadata.artworkUri?.path,
                 )
             }
         }
@@ -143,6 +144,13 @@ class PlayerController(
         if (c != null) block(c) else pending += block
     }
 
+    /** Файл обложки для уведомления: свой для локальных, из кэша для серверных. */
+    private fun Track.artworkFile(): File? {
+        val c = coverUri ?: return null
+        val f = if (c.startsWith("wave-server-cover:")) File(appContext.filesDir, "covers/srv_${c.removePrefix("wave-server-cover:")}.jpg") else File(c)
+        return f.takeIf { it.exists() }
+    }
+
     private fun Track.toMediaItem(): MediaItem = MediaItem.Builder()
         .setMediaId(id)
         .setUri(sourceUri)
@@ -151,10 +159,8 @@ class PlayerController(
                 .setTitle(title)
                 .setArtist(artistName)
                 .setAlbumTitle(albumTitle)
-                .setArtworkUri(coverUri?.let {
-                    if (it.startsWith("http://") || it.startsWith("https://")) Uri.parse(it)
-                    else Uri.fromFile(File(it))
-                })
+                .setArtworkUri(artworkFile()?.let { Uri.fromFile(it) })
+                .setExtras(Bundle().apply { putString("cover", coverUri) })
                 .build()
         )
         .build()

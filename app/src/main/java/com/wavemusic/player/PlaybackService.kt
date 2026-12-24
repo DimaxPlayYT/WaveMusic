@@ -1,32 +1,59 @@
 package com.wavemusic.player
 
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.wavemusic.data.net.ServerStore
+import java.io.File
+import java.io.IOException
+
+/**
+ * Превращает адрес wave-server:<id> в скачанный файл (офлайн) или запрос к серверу с токеном.
+ * Токен и адрес читаются при каждом запросе, поэтому смена аккаунта действует сразу.
+ */
+@UnstableApi
+class ServerResolver(private val context: Context, private val store: ServerStore) : ResolvingDataSource.Resolver {
+    override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
+        val uri = dataSpec.uri
+        if (uri.scheme != "wave-server") return dataSpec
+        val id = uri.schemeSpecificPart
+        val local = File(context.filesDir, "downloads/$id.bin")
+        if (local.exists()) return dataSpec.buildUpon().setUri(Uri.fromFile(local)).build()
+        val base = store.url ?: throw IOException("Сервер не настроен")
+        val token = store.token ?: throw IOException("Нет входа на сервер")
+        return dataSpec.buildUpon()
+            .setUri(Uri.parse("$base/api/tracks/$id/stream"))
+            .setHttpRequestHeaders(mapOf("Authorization" to "Bearer $token"))
+            .build()
+    }
+}
 
 /**
  * Служба фонового воспроизведения. Media3 сама создаёт уведомление с управлением,
  * экран блокировки и Bluetooth/гарнитурные кнопки работают через MediaSession.
  */
+@UnstableApi
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
 
     override fun onCreate() {
         super.onCreate()
-        val prefs = getSharedPreferences("wave_server_playback", MODE_PRIVATE)
-        val token = prefs.getString("token", null)
-        val httpFactory = DefaultHttpDataSource.Factory()
-        if (!token.isNullOrBlank()) {
-            httpFactory.setDefaultRequestProperties(mapOf("Authorization" to "Bearer $token"))
-        }
+        val http = DefaultHttpDataSource.Factory().setConnectTimeoutMs(15_000).setReadTimeoutMs(30_000)
+        val upstream = DefaultDataSource.Factory(this, http)
+        val factory = ResolvingDataSource.Factory(upstream, ServerResolver(applicationContext, ServerStore(applicationContext)))
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(
-                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(httpFactory)
-            )
+            .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -35,7 +62,7 @@ class PlaybackService : MediaSessionService() {
                 /* handleAudioFocus = */ true,
             )
             .setHandleAudioBecomingNoisy(true) // пауза при отключении наушников
-            .setWakeMode(C.WAKE_MODE_LOCAL)    // не засыпать при выключенном экране
+            .setWakeMode(C.WAKE_MODE_NETWORK)  // не засыпать при выключенном экране, в том числе при стриминге
             .build()
         session = MediaSession.Builder(this, player).build()
     }

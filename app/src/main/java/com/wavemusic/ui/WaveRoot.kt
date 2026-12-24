@@ -2,7 +2,21 @@ package com.wavemusic.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import com.wavemusic.ui.theme.WaveAccent
+import com.wavemusic.ui.theme.glass
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GraphicEq
@@ -61,36 +75,49 @@ fun WaveRoot(vm: WaveViewModel = viewModel()) {
     val likedIds by vm.likedIds.collectAsState()
     var showPlayer by remember { mutableStateOf(false) }
 
+    fun goTo(route: String) {
+        nav.navigate(route) {
+            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            Column {
+            Column(Modifier.navigationBarsPadding()) {
                 MiniPlayer(state = playerState, onToggle = vm.player::togglePlay, onOpen = { showPlayer = true })
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                    Dest.entries.forEach { d ->
-                        NavigationBarItem(
-                            selected = current == d.route,
-                            onClick = {
-                                nav.navigate(d.route) {
-                                    popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
-                            icon = { Icon(d.icon, d.label) },
-                            label = { Text(d.label, maxLines = 1) },
-                        )
+                Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp).glass(RoundedCornerShape(28.dp))) {
+                    NavigationBar(containerColor = Color.Transparent, windowInsets = WindowInsets(0, 0, 0, 0)) {
+                        Dest.entries.forEach { d ->
+                            NavigationBarItem(
+                                selected = current == d.route,
+                                onClick = { goTo(d.route) },
+                                icon = { Icon(d.icon, d.label) },
+                                label = { Text(d.label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                                colors = NavigationBarItemDefaults.colors(indicatorColor = WaveAccent.copy(alpha = 0.22f)),
+                            )
+                        }
                     }
                 }
             }
         },
     ) { padding ->
-        NavHost(nav, startDestination = Dest.Home.route, modifier = Modifier.padding(padding)) {
-            composable(Dest.Home.route) { HomeScreen(vm) }
-            composable(Dest.Wave.route) { WaveScreen(vm) }
-            composable(Dest.Search.route) { SearchScreen(vm) }
-            composable(Dest.Library.route) { LibraryScreen(vm) }
-            composable(Dest.Profile.route) { ProfileScreen(vm) }
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            // мягкое свечение сверху на чёрном фоне
+            Box(
+                Modifier.fillMaxWidth().height(260.dp).background(
+                    Brush.verticalGradient(listOf(WaveAccent.copy(alpha = 0.16f), Color.Transparent))
+                )
+            )
+            NavHost(nav, startDestination = Dest.Home.route) {
+                composable(Dest.Home.route) { HomeScreen(vm, onOpenServer = { goTo(Dest.Profile.route) }) }
+                composable(Dest.Wave.route) { WaveScreen(vm) }
+                composable(Dest.Search.route) { SearchScreen(vm) }
+                composable(Dest.Library.route) { LibraryScreen(vm) }
+                composable(Dest.Profile.route) { ProfileScreen(vm) }
+            }
         }
     }
 

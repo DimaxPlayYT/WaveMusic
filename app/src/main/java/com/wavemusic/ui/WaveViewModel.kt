@@ -3,16 +3,17 @@ package com.wavemusic.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.wavemusic.WaveApp
 import com.wavemusic.data.FolderStore
-import com.wavemusic.data.net.ServerConfig
-import com.wavemusic.data.net.WaveServerClient
+import com.wavemusic.data.model.Download
 import com.wavemusic.data.model.Favorite
 import com.wavemusic.data.model.Playlist
 import com.wavemusic.data.model.PlaylistTrack
 import com.wavemusic.data.model.Track
+import com.wavemusic.data.net.ApiException
 import com.wavemusic.localmusic.LocalImporter
 import com.wavemusic.recommendations.TrackStats
 import com.wavemusic.recommendations.WaveRecommender
@@ -29,7 +30,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
+import java.io.IOException
 import java.util.UUID
 
 enum class WaveMood(val label: String, val exploreRatio: Double) {
@@ -52,10 +56,9 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     val player = waveApp.player
     private val importer = LocalImporter(app, db.trackDao())
     private val folderStore = FolderStore(app)
-    private val serverClient = WaveServerClient(app)
-    val serverConfig: StateFlow<ServerConfig> =
-        serverClient.config.state(ServerConfig())
-    val serverStatus = MutableStateFlow<String?>(null)
+    private val client = waveApp.serverClient
+    private val serverStore = waveApp.serverStore
+    private val sync = waveApp.sync
 
     private fun <T> Flow<T>.state(initial: T) =
         stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
@@ -79,6 +82,19 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     }.state(emptyList())
 
     val dislikedIds: StateFlow<Set<String>> = db.favoriteDao().observeDislikedIds().map { it.toSet() }.state(emptySet())
+
+    // ---------- сервер и загрузки ----------
+    val serverSession = serverStore.session
+    val lastServerUrl: String get() = serverStore.url ?: ""
+    val lastServerUser: String get() = serverStore.lastUsername
+    val serverBusy = MutableStateFlow(false)
+    val serverMessage = MutableStateFlow<String?>(null)
+
+    val downloads: StateFlow<List<Download>> = db.downloadDao().observeAll().state(emptyList())
+    val downloadedTracks: StateFlow<List<Track>> = db.downloadDao().observeDoneTracks().state(emptyList())
+    val downloadedIds: StateFlow<Set<String>> =
+        db.downloadDao().observeAll().map { l -> l.filter { it.status == "DONE" }.map { it.trackId }.toSet() }.state(emptySet())
+    val downloadProgress = MutableStateFlow<Map<String, Int>>(emptyMap())
 
     val query = MutableStateFlow("")
     val searchResults: StateFlow<List<Track>> = query.flatMapLatest { q ->
@@ -105,66 +121,6 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
         // автопродолжение: когда в очереди волны остаётся мало треков, дополняем её
         viewModelScope.launch {
             player.state.collect { st -> if (waveActive.value) maybeRefill(st) }
-        }
-        viewModelScope.launch { syncServerCatalog() }
-    }
-
-    suspend fun syncServerCatalog() {
-        val cfg = serverConfig.value
-        if (cfg.baseUrl.isEmpty() || cfg.token.isEmpty()) return
-        try {
-            val tracks = serverClient.tracks()
-                .map { serverClient.toTrack(it, cfg.baseUrl) }
-            db.trackDao().upsertAll(tracks)
-            serverStatus.value = "Сервер: синхронизировано треков — ${tracks.size}"
-        } catch (e: Exception) {
-            serverStatus.value = e.message ?: "Не удалось синхронизировать сервер"
-        }
-    }
-
-    fun connectServer(baseUrl: String) {
-        viewModelScope.launch {
-            serverStatus.value = "Проверка сервера…"
-            try {
-                val name = serverClient.ping(baseUrl)
-                serverClient.setBaseUrl(baseUrl)
-                serverStatus.value = "Сервер найден: $name"
-            } catch (e: Exception) {
-                serverStatus.value = e.message ?: "Сервер недоступен"
-            }
-        }
-    }
-
-    fun loginServer(baseUrl: String, username: String, password: String) {
-        viewModelScope.launch {
-            serverStatus.value = "Вход…"
-            try {
-                serverClient.login(baseUrl, username, password)
-                serverStatus.value = "Вход выполнен"
-                syncServerCatalog()
-            } catch (e: Exception) {
-                serverStatus.value = e.message ?: "Не удалось войти"
-            }
-        }
-    }
-
-    fun registerServer(baseUrl: String, username: String, password: String, inviteCode: String) {
-        viewModelScope.launch {
-            serverStatus.value = "Регистрация…"
-            try {
-                serverClient.register(baseUrl, username, password, inviteCode)
-                serverStatus.value = "Аккаунт создан"
-                syncServerCatalog()
-            } catch (e: Exception) {
-                serverStatus.value = e.message ?: "Не удалось создать аккаунт"
-            }
-        }
-    }
-
-    fun logoutServer() {
-        viewModelScope.launch {
-            serverClient.logout()
-            serverStatus.value = "Вы вышли из сервера"
         }
     }
 
@@ -226,14 +182,22 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
         val index = st.currentIndex
         viewModelScope.launch {
             db.favoriteDao().set(Favorite(cur.id, liked = false))
+            sync.enqueueLike(cur.id, false)
+            kickFlush()
             player.removeFromQueue(index)
         }
     }
 
     fun toggleDislike(trackId: String) {
         viewModelScope.launch {
-            if (trackId in dislikedIds.value) db.favoriteDao().remove(trackId)
-            else db.favoriteDao().set(Favorite(trackId, liked = false))
+            if (trackId in dislikedIds.value) {
+                db.favoriteDao().remove(trackId)
+                sync.enqueueLike(trackId, null)
+            } else {
+                db.favoriteDao().set(Favorite(trackId, liked = false))
+                sync.enqueueLike(trackId, false)
+            }
+            kickFlush()
         }
     }
 
@@ -270,8 +234,14 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     // ---------- избранное ----------
     fun toggleLike(trackId: String) {
         viewModelScope.launch {
-            if (trackId in likedIds.value) db.favoriteDao().remove(trackId)
-            else db.favoriteDao().set(Favorite(trackId))
+            if (trackId in likedIds.value) {
+                db.favoriteDao().remove(trackId)
+                sync.enqueueLike(trackId, null)
+            } else {
+                db.favoriteDao().set(Favorite(trackId))
+                sync.enqueueLike(trackId, true)
+            }
+            kickFlush()
         }
     }
 
@@ -282,22 +252,34 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
                 ?: Playlist(UUID.randomUUID().toString(), name, description.ifBlank { null })
             db.playlistDao().upsert(pl)
             if (addTrackId != null) addToPlaylist(pl.id, addTrackId)
+            sync.enqueuePlaylistPush(pl.id)
+            kickFlush()
         }
     }
 
     fun deletePlaylist(id: String) {
-        viewModelScope.launch { db.playlistDao().delete(id) }
+        viewModelScope.launch {
+            db.playlistDao().delete(id)
+            sync.enqueuePlaylistDelete(id)
+            kickFlush()
+        }
     }
 
     fun addToPlaylist(playlistId: String, trackId: String) {
         viewModelScope.launch {
             val dao = db.playlistDao()
             dao.addTrack(PlaylistTrack(playlistId, trackId, dao.maxPosition(playlistId) + 1))
+            sync.enqueuePlaylistPush(playlistId)
+            kickFlush()
         }
     }
 
     fun removeFromPlaylist(playlistId: String, trackId: String) {
-        viewModelScope.launch { db.playlistDao().removeTrack(playlistId, trackId) }
+        viewModelScope.launch {
+            db.playlistDao().removeTrack(playlistId, trackId)
+            sync.enqueuePlaylistPush(playlistId)
+            kickFlush()
+        }
     }
 
     fun movePlaylistTrack(playlistId: String, trackId: String, delta: Int) {
@@ -309,6 +291,8 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
             if (i < 0 || j !in entries.indices) return@launch
             val reordered = entries.toMutableList().apply { add(j, removeAt(i)) }
             reordered.forEachIndexed { idx, e -> dao.setPosition(playlistId, e.trackId, idx) }
+            sync.enqueuePlaylistPush(playlistId)
+            kickFlush()
         }
     }
 
@@ -341,5 +325,105 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun clearHistory() {
         viewModelScope.launch { db.historyDao().clear() }
+    }
+
+    // ---------- сервер ----------
+    private fun kickFlush() {
+        if (serverSession.value != null && waveApp.network.online.value) {
+            waveApp.appScope.launch { runCatching { sync.flush() } }
+        }
+    }
+
+    private fun friendly(e: Throwable): String = when (e) {
+        is ApiException -> e.message ?: "Ошибка сервера"
+        is IOException -> "Не удалось связаться с сервером. Проверьте адрес, что сервер запущен и что включён Tailscale (если вы не дома)"
+        else -> e.message ?: "Неизвестная ошибка"
+    }
+
+    private suspend fun runSync(): String = try {
+        val n = sync.syncAll()
+        "Готово. Треков на сервере: $n"
+    } catch (e: ApiException) {
+        if (e.code == 401) { serverStore.expire(); "Сессия истекла, войдите снова" } else friendly(e)
+    } catch (e: Exception) {
+        friendly(e)
+    }
+
+    fun connect(rawUrl: String, username: String, password: String, invite: String, register: Boolean) {
+        if (serverBusy.value) return
+        viewModelScope.launch {
+            serverBusy.value = true
+            serverMessage.value = null
+            try {
+                val url = client.normalizeUrl(rawUrl)
+                client.ping(url)
+                val device = Build.MODEL ?: "Android"
+                val auth = if (register) client.register(url, username.trim(), password, invite.trim().ifBlank { null }, device)
+                else client.login(url, username.trim(), password, device)
+                serverStore.save(url, auth.token, auth.username)
+                serverMessage.value = "Подключено. Синхронизация…"
+                serverMessage.value = runSync()
+            } catch (e: Exception) {
+                serverMessage.value = friendly(e)
+            } finally {
+                serverBusy.value = false
+            }
+        }
+    }
+
+    fun syncNow() {
+        if (serverBusy.value || serverSession.value == null) return
+        viewModelScope.launch {
+            serverBusy.value = true
+            serverMessage.value = "Синхронизация…"
+            serverMessage.value = runSync()
+            serverBusy.value = false
+        }
+    }
+
+    /** Выход: серверные треки и скачанные файлы удаляются с телефона, данные на сервере остаются. */
+    fun disconnect() {
+        viewModelScope.launch {
+            serverBusy.value = true
+            runCatching { client.logout() }
+            withContext(Dispatchers.IO) {
+                db.trackDao().deleteServerTracks()
+                File(app.filesDir, "downloads").deleteRecursively()
+                sync.clearOutbox()
+            }
+            serverStore.expire()
+            serverMessage.value = "Вы вышли из аккаунта"
+            serverBusy.value = false
+        }
+    }
+
+    // ---------- загрузки ----------
+    fun download(list: List<Track>) {
+        val todo = list.filter { it.sourceId == "server" && it.id !in downloadedIds.value && it.id !in downloadProgress.value }
+        if (todo.isEmpty()) return
+        todo.forEach { t -> downloadProgress.update { it + (t.id to 0) } }
+        waveApp.appScope.launch {
+            for (t in todo) {
+                val sid = t.id.removePrefix("srv:")
+                val dest = File(app.filesDir, "downloads/$sid.bin")
+                try {
+                    client.download(sid, dest) { p -> downloadProgress.update { it + (t.id to p) } }
+                    db.downloadDao().upsert(Download(t.id, dest.absolutePath, dest.length(), "DONE"))
+                    db.trackDao().setOffline(t.id, true)
+                } catch (e: Exception) {
+                    importMessage.value = "Не удалось скачать «${t.title}»: ${friendly(e)}"
+                } finally {
+                    downloadProgress.update { it - t.id }
+                }
+            }
+        }
+    }
+
+    fun deleteDownload(trackId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            File(app.filesDir, "downloads/${trackId.removePrefix("srv:")}.bin").delete()
+            db.downloadDao().delete(trackId)
+            db.trackDao().setOffline(trackId, false)
+        }
     }
 }

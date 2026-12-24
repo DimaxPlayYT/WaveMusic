@@ -30,6 +30,7 @@ abstract class WaveDatabase : RoomDatabase() {
     abstract fun favoriteDao(): FavoriteDao
     abstract fun historyDao(): HistoryDao
     abstract fun sourceDao(): SourceDao
+    abstract fun downloadDao(): DownloadDao
 
     companion object {
         fun create(context: Context): WaveDatabase =

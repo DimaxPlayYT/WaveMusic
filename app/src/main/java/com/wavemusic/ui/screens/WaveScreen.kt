@@ -37,6 +37,8 @@ import com.wavemusic.ui.WaveMood
 import com.wavemusic.ui.WaveViewModel
 import com.wavemusic.ui.components.CoverImage
 import com.wavemusic.ui.components.EmptyState
+import com.wavemusic.ui.theme.glass
+import androidx.compose.foundation.shape.RoundedCornerShape
 
 @Composable
 fun WaveScreen(vm: WaveViewModel) {
@@ -81,7 +83,10 @@ fun WaveScreen(vm: WaveViewModel) {
 
         val cur = ps.current
         if (active && cur != null) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                Modifier.fillMaxWidth().padding(16.dp).glass(RoundedCornerShape(28.dp)).padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 CoverImage(cur.cover, 200.dp, 16.dp)
                 Text(cur.title, style = MaterialTheme.typography.titleLarge, maxLines = 2,
                     overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 12.dp))

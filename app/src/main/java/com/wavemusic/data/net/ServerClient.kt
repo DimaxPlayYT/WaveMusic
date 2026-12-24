@@ -1,0 +1,220 @@
+package com.wavemusic.data.net
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+class ApiException(val code: Int, message: String) : Exception(message)
+
+data class AuthResult(val token: String, val username: String, val isAdmin: Boolean)
+data class ServerTrack(
+    val id: String, val title: String, val artist: String?, val album: String?,
+    val genre: String?, val year: Int?, val durationMs: Long?, val size: Long,
+)
+data class ServerLike(val trackId: String, val liked: Boolean, val at: Long)
+data class ServerPlaylist(val id: String, val name: String, val description: String?, val trackIds: List<String>)
+
+private fun JSONObject.str(key: String): String? = if (isNull(key)) null else getString(key)
+private fun JSONObject.lng(key: String): Long? = if (isNull(key)) null else getLong(key)
+
+/** Клиент API Wave Server (без сторонних библиотек). */
+class ServerClient(private val context: Context, private val store: ServerStore) {
+
+    fun normalizeUrl(raw: String): String {
+        var u = raw.trim().trimEnd('/')
+        if (!u.startsWith("http://") && !u.startsWith("https://")) u = "http://$u"
+        return u
+    }
+
+    private fun open(method: String, url: String, token: String?, body: String? = null): HttpURLConnection {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.requestMethod = method
+        c.connectTimeout = 10_000
+        c.readTimeout = 30_000
+        c.setRequestProperty("Accept", "application/json")
+        if (token != null) c.setRequestProperty("Authorization", "Bearer $token")
+        if (body != null) {
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        }
+        return c
+    }
+
+    private fun errorMessage(code: Int, text: String): String {
+        val detail = runCatching { JSONObject(text).opt("detail") }.getOrNull()
+        if (detail is String) return detail
+        return when (code) {
+            401 -> "Требуется вход"
+            422 -> "Проверьте данные: имя от 3 символов (буквы, цифры, . _ -), пароль от 6 символов"
+            else -> "Ошибка сервера ($code)"
+        }
+    }
+
+    private fun call(
+        method: String, path: String, body: JSONObject? = null,
+        base: String? = null, token: String? = store.token,
+    ): String {
+        val baseUrl = base ?: store.url ?: throw ApiException(0, "Сервер не настроен")
+        val c = open(method, baseUrl + path, token, body?.toString())
+        try {
+            val code = c.responseCode
+            val stream = if (code in 200..299) c.inputStream else c.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            if (code !in 200..299) throw ApiException(code, errorMessage(code, text))
+            return text
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    // ---------- вход ----------
+    suspend fun ping(base: String): String = withContext(Dispatchers.IO) {
+        JSONObject(call("GET", "/api/ping", base = base, token = null)).getString("name")
+    }
+
+    private fun parseAuth(text: String): AuthResult {
+        val j = JSONObject(text)
+        return AuthResult(j.getString("token"), j.getString("username"), j.optBoolean("is_admin"))
+    }
+
+    suspend fun login(base: String, user: String, pass: String, device: String): AuthResult = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("username", user).put("password", pass).put("device", device)
+        parseAuth(call("POST", "/api/auth/login", body, base = base, token = null))
+    }
+
+    suspend fun register(base: String, user: String, pass: String, invite: String?, device: String): AuthResult =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("username", user).put("password", pass).put("device", device)
+            if (invite != null) body.put("invite_code", invite)
+            parseAuth(call("POST", "/api/auth/register", body, base = base, token = null))
+        }
+
+    suspend fun logout() = withContext(Dispatchers.IO) { call("POST", "/api/auth/logout"); Unit }
+
+    // ---------- каталог ----------
+    suspend fun tracks(): List<ServerTrack> = withContext(Dispatchers.IO) {
+        val out = ArrayList<ServerTrack>()
+        var offset = 0
+        while (true) {
+            ensureActive()
+            val j = JSONObject(call("GET", "/api/tracks?limit=5000&offset=$offset"))
+            val arr = j.getJSONArray("tracks")
+            for (i in 0 until arr.length()) {
+                val t = arr.getJSONObject(i)
+                out += ServerTrack(
+                    t.getString("id"), t.getString("title"), t.str("artist"), t.str("album"), t.str("genre"),
+                    t.lng("year")?.toInt(), t.lng("duration_ms"), t.optLong("size"),
+                )
+            }
+            offset += arr.length()
+            if (arr.length() == 0 || offset >= j.getInt("total")) break
+        }
+        out
+    }
+
+    // ---------- лайки ----------
+    suspend fun likes(): List<ServerLike> = withContext(Dispatchers.IO) {
+        val arr = JSONObject(call("GET", "/api/likes")).getJSONArray("likes")
+        (0 until arr.length()).map {
+            val l = arr.getJSONObject(it)
+            ServerLike(l.getString("track_id"), l.getBoolean("liked"), l.getLong("at"))
+        }
+    }
+
+    suspend fun putLike(trackId: String, liked: Boolean) = withContext(Dispatchers.IO) {
+        call("PUT", "/api/likes/$trackId", JSONObject().put("liked", liked)); Unit
+    }
+
+    suspend fun deleteLike(trackId: String) = withContext(Dispatchers.IO) {
+        call("DELETE", "/api/likes/$trackId"); Unit
+    }
+
+    // ---------- история ----------
+    suspend fun postHistory(entries: List<JSONObject>) = withContext(Dispatchers.IO) {
+        call("POST", "/api/history", JSONObject().put("entries", JSONArray(entries))); Unit
+    }
+
+    // ---------- плейлисты ----------
+    suspend fun playlists(): List<ServerPlaylist> = withContext(Dispatchers.IO) {
+        val arr = JSONObject(call("GET", "/api/playlists")).getJSONArray("playlists")
+        (0 until arr.length()).map {
+            val p = arr.getJSONObject(it)
+            val ids = p.getJSONArray("track_ids")
+            ServerPlaylist(p.getString("id"), p.getString("name"), p.str("description"), (0 until ids.length()).map { i -> ids.getString(i) })
+        }
+    }
+
+    suspend fun putPlaylist(id: String, name: String, description: String?, trackIds: List<String>) =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("name", name).put("track_ids", JSONArray(trackIds))
+            if (description != null) body.put("description", description)
+            call("PUT", "/api/playlists/$id", body); Unit
+        }
+
+    suspend fun deletePlaylist(id: String) = withContext(Dispatchers.IO) { call("DELETE", "/api/playlists/$id"); Unit }
+
+    // ---------- обложки и загрузка ----------
+    suspend fun coverFile(id: String): File? = withContext(Dispatchers.IO) {
+        val dir = File(context.filesDir, "covers").apply { mkdirs() }
+        val file = File(dir, "srv_$id.jpg")
+        if (file.exists()) return@withContext file
+        val none = File(dir, "srv_$id.none")
+        if (none.exists()) return@withContext null
+        val base = store.url ?: return@withContext null
+        try {
+            val c = open("GET", "$base/api/tracks/$id/cover", store.token)
+            try {
+                when (c.responseCode) {
+                    200 -> { c.inputStream.use { i -> file.outputStream().use { i.copyTo(it) } }; file }
+                    404 -> { none.createNewFile(); null }
+                    else -> null
+                }
+            } finally {
+                c.disconnect()
+            }
+        } catch (e: IOException) {
+            null
+        }
+    }
+
+    suspend fun download(id: String, dest: File, onProgress: (Int) -> Unit) = withContext(Dispatchers.IO) {
+        val base = store.url ?: throw ApiException(0, "Сервер не настроен")
+        val c = open("GET", "$base/api/tracks/$id/stream", store.token)
+        c.readTimeout = 60_000
+        try {
+            if (c.responseCode != 200) throw ApiException(c.responseCode, "Сервер не отдал файл")
+            val total = c.contentLengthLong
+            dest.parentFile?.mkdirs()
+            val part = File(dest.path + ".part")
+            c.inputStream.use { input ->
+                part.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    var read = 0L
+                    var last = -1
+                    while (true) {
+                        ensureActive()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        read += n
+                        if (total > 0) {
+                            val p = (read * 100 / total).toInt()
+                            if (p != last) { last = p; onProgress(p) }
+                        }
+                    }
+                }
+            }
+            if (!part.renameTo(dest)) throw IOException("Не удалось сохранить файл")
+        } finally {
+            c.disconnect()
+        }
+    }
+}

@@ -22,6 +22,7 @@ fun TrackList(
 ) {
     val liked by vm.likedIds.collectAsState()
     val disliked by vm.dislikedIds.collectAsState()
+    val downloaded by vm.downloadedIds.collectAsState()
     LazyColumn(modifier) {
         itemsIndexed(tracks, key = { _, t -> t.id }) { i, t ->
             TrackRow(
@@ -33,6 +34,10 @@ fun TrackList(
                     disliked = t.id in disliked,
                     onToggleDislike = { vm.toggleDislike(t.id) },
                     onAddToPlaylist = { vm.dialog.value = UiDialog.AddToPlaylist(t.id) },
+                    isServer = t.sourceId == "server",
+                    downloaded = t.id in downloaded,
+                    onDownload = { vm.download(listOf(t)) },
+                    onDeleteDownload = { vm.deleteDownload(t.id) },
                     onEdit = { vm.dialog.value = UiDialog.EditTrack(t) },
                     onRemove = { vm.dialog.value = UiDialog.RemoveTrack(t) },
                 ),

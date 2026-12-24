@@ -13,8 +13,8 @@ android {
         applicationId = "com.wavemusic"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 5
+        versionName = "0.5.0"
     }
 
     buildTypes {
@@ -50,4 +50,5 @@ dependencies {
     // Этап 2: плеер
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.session)
+    implementation(libs.androidx.security.crypto)
 }

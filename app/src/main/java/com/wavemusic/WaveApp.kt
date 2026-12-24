@@ -3,19 +3,27 @@ package com.wavemusic
 import android.app.Application
 import com.wavemusic.catalog.LocalCatalogProvider
 import com.wavemusic.data.db.WaveDatabase
-import com.wavemusic.data.net.NetworkMonitor
 import com.wavemusic.data.model.ListeningHistory
 import com.wavemusic.data.model.MusicSource
+import com.wavemusic.data.net.NetworkMonitor
+import com.wavemusic.data.net.ServerClient
+import com.wavemusic.data.net.ServerStore
+import com.wavemusic.data.net.ServerSync
 import com.wavemusic.player.PlayerController
+import com.wavemusic.ui.components.CoverCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 class WaveApp : Application() {
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     val db: WaveDatabase by lazy { WaveDatabase.create(this) }
     val network: NetworkMonitor by lazy { NetworkMonitor(this) }
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val serverStore: ServerStore by lazy { ServerStore(this) }
+    val serverClient: ServerClient by lazy { ServerClient(this, serverStore) }
+    val sync: ServerSync by lazy { ServerSync(this, db, serverClient, serverStore) }
 
     val player: PlayerController by lazy {
         PlayerController(this) { trackId, listenedMs, skipped ->
@@ -24,18 +32,21 @@ class WaveApp : Application() {
                 runCatching {
                     db.historyDao().insert(ListeningHistory(trackId = trackId, listenedMs = listenedMs, skipped = skipped))
                 }
+                // серверные треки: событие попадает в очередь отправки и уходит, когда есть связь
+                runCatching {
+                    sync.enqueueHistory(trackId, System.currentTimeMillis(), listenedMs, skipped)
+                    if (network.online.value) sync.flush()
+                }
             }
         }
     }
 
     override fun onCreate() {
         super.onCreate()
+        CoverCache.remote = { id -> serverClient.coverFile(id) }
         appScope.launch {
             db.sourceDao().insertIfAbsent(
                 MusicSource(LocalCatalogProvider.SOURCE_ID, "Моя музыка", allowsOfflineStorage = true)
-            )
-            db.sourceDao().insertIfAbsent(
-                MusicSource("wave_server", "Сервер Wave", allowsOfflineStorage = false)
             )
         }
     }

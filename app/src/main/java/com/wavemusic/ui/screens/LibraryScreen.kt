@@ -49,7 +49,7 @@ private const val NO_ALBUM = "Без альбома"
 
 private enum class LibTab(val title: String) {
     All("Все"), Liked("Избранное"), Recent("Недавние"), Frequent("Частые"),
-    New("Новые"), Playlists("Плейлисты"), Artists("Исполнители"), Albums("Альбомы"),
+    New("Новые"), Downloads("Загрузки"), Playlists("Плейлисты"), Artists("Исполнители"), Albums("Альбомы"),
 }
 
 private sealed interface Detail {
@@ -69,6 +69,9 @@ fun LibraryScreen(vm: WaveViewModel) {
     val folders by vm.folders.collectAsState()
     val message by vm.importMessage.collectAsState()
     val plTracks by vm.playlistTracks.collectAsState()
+    val downloaded by vm.downloadedTracks.collectAsState()
+    val downloadInfo by vm.downloads.collectAsState()
+    val progress by vm.downloadProgress.collectAsState()
 
     var tab by remember { mutableStateOf(LibTab.All) }
     var detail by remember { mutableStateOf<Detail?>(null) }
@@ -102,6 +105,7 @@ fun LibraryScreen(vm: WaveViewModel) {
                     Row(Modifier.padding(horizontal = 8.dp)) {
                         TextButton({ vm.dialog.value = UiDialog.EditPlaylist(pl) }) { Text("Переименовать") }
                         TextButton({ confirmDeletePlaylist = pl.id }) { Text("Удалить плейлист") }
+                        if (plTracks.any { it.sourceId == "server" }) TextButton({ vm.download(plTracks) }) { Text("Скачать") }
                     }
                     if (plTracks.isEmpty()) EmptyState("Плейлист пуст", "Добавляйте треки через меню «⋮» → «В плейлист».")
                     else TrackList(vm, plTracks, trailing = { t ->
@@ -144,6 +148,23 @@ fun LibraryScreen(vm: WaveViewModel) {
                         EmptyState("Пока нечего показывать", "Часто слушаемые треки появятся после нескольких прослушиваний.") else TrackList(vm, frequent)
                     LibTab.New -> if (tracks.isEmpty())
                         EmptyState("Библиотека пуста", "Добавьте музыку.") else TrackList(vm, tracks.take(50))
+                    LibTab.Downloads -> {
+                        progress.forEach { (id, p) ->
+                            val title = tracks.find { it.id == id }?.title ?: "Загрузка"
+                            Text("$title — $p%", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                        }
+                        if (downloaded.isEmpty() && progress.isEmpty())
+                            EmptyState("Загрузок нет", "Откройте меню «⋮» у трека с сервера и выберите «Скачать на телефон».")
+                        else {
+                            val sizes = downloadInfo.associate { it.trackId to (it.sizeBytes ?: 0L) }
+                            TrackList(vm, downloaded, trailing = { t ->
+                                Text("%.1f МБ".format((sizes[t.id] ?: 0L) / 1_048_576.0), style = MaterialTheme.typography.bodySmall)
+                                IconButton({ vm.deleteDownload(t.id) }) { Icon(Icons.Filled.Close, "Удалить загрузку") }
+                            })
+                        }
+                    }
                     LibTab.Playlists -> {
                         Button({ vm.dialog.value = UiDialog.EditPlaylist(null) }, Modifier.padding(horizontal = 16.dp)) { Text("Создать плейлист") }
                         LazyColumn {
