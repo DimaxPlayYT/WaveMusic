@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-data class ServerSession(val url: String, val token: String, val username: String)
+data class ServerSession(val url: String, val token: String, val username: String, val isAdmin: Boolean = false)
 
 /** Адрес сервера и токен входа. Токен хранится в зашифрованном хранилище Android (Keystore). */
 class ServerStore(context: Context) {
@@ -30,9 +30,16 @@ class ServerStore(context: Context) {
     val token: String? get() = prefs.getString("token", null)
     val lastUsername: String get() = prefs.getString("username", "") ?: ""
 
-    fun save(url: String, token: String, username: String) {
-        prefs.edit().putString("url", url).putString("token", token).putString("username", username).apply()
-        _session.value = ServerSession(url, token, username)
+    fun save(url: String, token: String, username: String, isAdmin: Boolean) {
+        prefs.edit().putString("url", url).putString("token", token).putString("username", username)
+            .putBoolean("admin", isAdmin).apply()
+        _session.value = ServerSession(url, token, username, isAdmin)
+    }
+
+    fun setAdmin(isAdmin: Boolean) {
+        val cur = _session.value ?: return
+        prefs.edit().putBoolean("admin", isAdmin).apply()
+        _session.value = cur.copy(isAdmin = isAdmin)
     }
 
     /** Выход или истёкшая сессия: токен удаляется, адрес и имя остаются для удобства входа. */
@@ -45,6 +52,6 @@ class ServerStore(context: Context) {
         val u = prefs.getString("url", null)
         val t = prefs.getString("token", null)
         val n = prefs.getString("username", null)
-        return if (u != null && t != null && n != null) ServerSession(u, t, n) else null
+        return if (u != null && t != null && n != null) ServerSession(u, t, n, prefs.getBoolean("admin", false)) else null
     }
 }

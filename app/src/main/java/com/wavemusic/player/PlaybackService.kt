@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
@@ -64,6 +65,10 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true) // пауза при отключении наушников
             .setWakeMode(C.WAKE_MODE_NETWORK)  // не засыпать при выключенном экране, в том числе при стриминге
             .build()
+        AudioFx.attach(player.audioSessionId)
+        player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) = AudioFx.attach(audioSessionId)
+        })
         session = MediaSession.Builder(this, player).build()
     }
 
@@ -75,6 +80,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        AudioFx.attach(0)
         session?.run {
             player.release()
             release()

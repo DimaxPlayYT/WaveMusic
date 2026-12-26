@@ -2,6 +2,7 @@ package com.wavemusic
 
 import android.app.Application
 import com.wavemusic.catalog.LocalCatalogProvider
+import com.wavemusic.data.SettingsStore
 import com.wavemusic.data.db.WaveDatabase
 import com.wavemusic.data.model.ListeningHistory
 import com.wavemusic.data.model.MusicSource
@@ -9,6 +10,8 @@ import com.wavemusic.data.net.NetworkMonitor
 import com.wavemusic.data.net.ServerClient
 import com.wavemusic.data.net.ServerStore
 import com.wavemusic.data.net.ServerSync
+import com.wavemusic.player.AudioFx
+import com.wavemusic.player.EqConfig
 import com.wavemusic.player.PlayerController
 import com.wavemusic.ui.components.CoverCache
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +23,7 @@ class WaveApp : Application() {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val db: WaveDatabase by lazy { WaveDatabase.create(this) }
+    val settings: SettingsStore by lazy { SettingsStore(this) }
     val network: NetworkMonitor by lazy { NetworkMonitor(this) }
     val serverStore: ServerStore by lazy { ServerStore(this) }
     val serverClient: ServerClient by lazy { ServerClient(this, serverStore) }
@@ -44,6 +48,10 @@ class WaveApp : Application() {
     override fun onCreate() {
         super.onCreate()
         CoverCache.remote = { id -> serverClient.coverFile(id) }
+        appScope.launch {
+            settings.flow.collect { AudioFx.desired.value = EqConfig(it.eqEnabled, it.eqLevels) }
+        }
+        appScope.launch { AudioFx.desired.collect { AudioFx.apply(it) } }
         appScope.launch {
             db.sourceDao().insertIfAbsent(
                 MusicSource(LocalCatalogProvider.SOURCE_ID, "Моя музыка", allowsOfflineStorage = true)

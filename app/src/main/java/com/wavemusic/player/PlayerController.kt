@@ -200,6 +200,8 @@ class PlayerController(
         }
     }
 
+    fun pause() = withController { it.pause() }
+
     fun clearError() = _state.update { it.copy(error = null, errorTrackId = null) }
 
     fun togglePlay() = withController { c ->

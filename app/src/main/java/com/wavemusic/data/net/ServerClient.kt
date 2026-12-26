@@ -18,6 +18,11 @@ data class ServerTrack(
     val id: String, val title: String, val artist: String?, val album: String?,
     val genre: String?, val year: Int?, val durationMs: Long?, val size: Long,
 )
+data class AdminStats(
+    val version: String, val users: Int, val tracks: Int, val libraryBytes: Long, val playlists: Int,
+    val historyEvents: Int, val musicDir: String, val inviteCode: String, val scanRunning: Boolean, val lastScan: Long?,
+)
+data class AdminUser(val id: Int, val username: String, val isAdmin: Boolean, val sessions: Int, val plays: Int)
 data class ServerLike(val trackId: String, val liked: Boolean, val at: Long)
 data class ServerPlaylist(val id: String, val name: String, val description: String?, val trackIds: List<String>)
 
@@ -98,6 +103,54 @@ class ServerClient(private val context: Context, private val store: ServerStore)
         }
 
     suspend fun logout() = withContext(Dispatchers.IO) { call("POST", "/api/auth/logout"); Unit }
+
+    // ---------- аккаунт ----------
+    suspend fun isAdmin(): Boolean = withContext(Dispatchers.IO) { JSONObject(call("GET", "/api/me")).optBoolean("is_admin") }
+
+    suspend fun changePassword(old: String, new: String) = withContext(Dispatchers.IO) {
+        call("POST", "/api/me/password", JSONObject().put("old_password", old).put("new_password", new)); Unit
+    }
+
+    suspend fun logoutAll() = withContext(Dispatchers.IO) { call("POST", "/api/auth/logout_all"); Unit }
+
+    // ---------- сканирование и администрирование ----------
+    suspend fun startScan(): Boolean = withContext(Dispatchers.IO) { JSONObject(call("POST", "/api/scan")).optBoolean("started") }
+
+    suspend fun scanRunning(): Boolean = withContext(Dispatchers.IO) {
+        JSONObject(call("GET", "/api/scan/status")).optBoolean("running")
+    }
+
+    suspend fun adminStats(): AdminStats = withContext(Dispatchers.IO) {
+        val j = JSONObject(call("GET", "/api/admin/stats"))
+        val scan = j.getJSONObject("scan")
+        AdminStats(
+            j.getString("version"), j.getInt("users"), j.getInt("tracks"), j.getLong("library_bytes"), j.getInt("playlists"),
+            j.getInt("history_events"), j.getString("music_dir"), j.getString("invite_code"),
+            scan.optBoolean("running"), scan.lng("finished_at"),
+        )
+    }
+
+    suspend fun adminUsers(): List<AdminUser> = withContext(Dispatchers.IO) {
+        val arr = JSONObject(call("GET", "/api/admin/users")).getJSONArray("users")
+        (0 until arr.length()).map {
+            val u = arr.getJSONObject(it)
+            AdminUser(u.getInt("id"), u.getString("username"), u.getBoolean("is_admin"), u.getInt("sessions"), u.getInt("plays"))
+        }
+    }
+
+    suspend fun adminDeleteUser(id: Int) = withContext(Dispatchers.IO) { call("DELETE", "/api/admin/users/$id"); Unit }
+
+    suspend fun adminResetPassword(id: Int, password: String) = withContext(Dispatchers.IO) {
+        call("POST", "/api/admin/users/$id/password", JSONObject().put("password", password)); Unit
+    }
+
+    suspend fun adminSetAdmin(id: Int, isAdmin: Boolean) = withContext(Dispatchers.IO) {
+        call("POST", "/api/admin/users/$id/admin", JSONObject().put("is_admin", isAdmin)); Unit
+    }
+
+    suspend fun adminRotateInvite(): String = withContext(Dispatchers.IO) {
+        JSONObject(call("POST", "/api/admin/invite/rotate")).getString("invite_code")
+    }
 
     // ---------- каталог ----------
     suspend fun tracks(): List<ServerTrack> = withContext(Dispatchers.IO) {

@@ -32,6 +32,8 @@ object CoverCache {
     private val cache = LruCache<String, ImageBitmap>(80)
     private const val REMOTE = "wave-server-cover:"
 
+    fun clear() { cache.evictAll() }
+
     /** Загрузчик обложек сервера (задаётся в WaveApp): id трека → файл в кэше. */
     var remote: (suspend (String) -> java.io.File?)? = null
 
@@ -77,4 +79,20 @@ fun AmbientBackdrop(path: String?, modifier: Modifier = Modifier) {
     }
     val b = bmp
     if (b != null) Image(b, null, modifier.blur(70.dp).alpha(0.5f), contentScale = ContentScale.Crop)
+}
+
+/** Обложка, заполняющая всё доступное место (полноэкранный плеер). */
+@Composable
+fun CoverImageFill(path: String?, radius: Dp, modifier: Modifier = Modifier) {
+    val bmp by produceState<ImageBitmap?>(null, path) {
+        value = if (path == null) null else CoverCache.load(path)
+    }
+    Box(
+        modifier.clip(RoundedCornerShape(radius)).background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        val b = bmp
+        if (b != null) Image(b, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Icon(Icons.Filled.MusicNote, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
+    }
 }

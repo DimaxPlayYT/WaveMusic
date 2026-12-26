@@ -134,6 +134,9 @@ interface FavoriteDao {
     @Query("SELECT * FROM favorites")
     suspend fun all(): List<Favorite>
 
+    @Query("DELETE FROM favorites WHERE liked = 0")
+    suspend fun clearDislikes()
+
     @Query("SELECT t.* FROM tracks t JOIN favorites f ON f.trackId = t.id WHERE f.liked = 1 ORDER BY f.likedAt DESC")
     fun observeLikedTracks(): Flow<List<Track>>
 
@@ -157,6 +160,9 @@ interface HistoryDao {
 
     @Query("SELECT trackId, COUNT(*) AS plays, SUM(CASE WHEN skipped = 1 THEN 1 ELSE 0 END) AS skips, SUM(listenedMs) AS listened, MAX(playedAt) AS lastPlayed FROM listening_history GROUP BY trackId")
     suspend fun stats(): List<HistoryStat>
+
+    @Query("SELECT trackId, COUNT(*) AS plays, SUM(CASE WHEN skipped = 1 THEN 1 ELSE 0 END) AS skips, SUM(listenedMs) AS listened, MAX(playedAt) AS lastPlayed FROM listening_history GROUP BY trackId")
+    fun observeStats(): Flow<List<HistoryStat>>
 
     @Insert
     suspend fun insert(entry: ListeningHistory)

@@ -4,22 +4,32 @@ import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.wavemusic.WaveApp
+import com.wavemusic.data.AppSettings
 import com.wavemusic.data.FolderStore
+import com.wavemusic.data.ThemeMode
 import com.wavemusic.data.model.Download
 import com.wavemusic.data.model.Favorite
 import com.wavemusic.data.model.Playlist
 import com.wavemusic.data.model.PlaylistTrack
 import com.wavemusic.data.model.Track
+import com.wavemusic.data.net.AdminStats
+import com.wavemusic.data.net.AdminUser
 import com.wavemusic.data.net.ApiException
 import com.wavemusic.localmusic.LocalImporter
 import com.wavemusic.recommendations.TrackStats
 import com.wavemusic.recommendations.WaveRecommender
+import com.wavemusic.player.AudioFx
+import com.wavemusic.player.EqConfig
 import com.wavemusic.player.PlayerUiState
+import com.wavemusic.ui.components.CoverCache
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,12 +39,21 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+
+data class ProfileStats(
+    val topArtists: List<Pair<String, Long>>,
+    val topTracks: List<Pair<Track, Int>>,
+    val totalMs: Long,
+    val plays: Int,
+)
 
 enum class WaveMood(val label: String, val exploreRatio: Double) {
     Familiar("Знакомое", 0.10),
@@ -59,6 +78,7 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     private val client = waveApp.serverClient
     private val serverStore = waveApp.serverStore
     private val sync = waveApp.sync
+    private val settingsStore = waveApp.settings
 
     private fun <T> Flow<T>.state(initial: T) =
         stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
@@ -82,6 +102,41 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     }.state(emptyList())
 
     val dislikedIds: StateFlow<Set<String>> = db.favoriteDao().observeDislikedIds().map { it.toSet() }.state(emptySet())
+
+    // ---------- настройки и статистика ----------
+    val settings: StateFlow<AppSettings> = settingsStore.flow.state(AppSettings())
+    val eqInfo = AudioFx.info
+
+    val profileStats: StateFlow<ProfileStats> =
+        combine(db.trackDao().observeAll(), db.historyDao().observeStats()) { all, stats ->
+            val byId = all.associateBy { it.id }
+            val artistMs = HashMap<String, Long>()
+            var total = 0L
+            var plays = 0
+            for (st in stats) {
+                total += st.listened
+                plays += st.plays
+                val artist = byId[st.trackId]?.artistName ?: continue
+                artistMs.merge(artist, st.listened) { x, y -> x + y }
+            }
+            ProfileStats(
+                topArtists = artistMs.entries.sortedByDescending { it.value }.take(5).map { it.key to it.value },
+                topTracks = stats.sortedByDescending { it.plays }.take(5).mapNotNull { st -> byId[st.trackId]?.let { it to st.plays } },
+                totalMs = total,
+                plays = plays,
+            )
+        }.flowOn(Dispatchers.Default).state(ProfileStats(emptyList(), emptyList(), 0L, 0))
+
+    // таймер сна
+    val sleepRemainingMs = MutableStateFlow<Long?>(null)
+    val sleepEndOfTrack = MutableStateFlow(false)
+    private var sleepJob: Job? = null
+    val showSleepDialog = MutableStateFlow(false)
+
+    // администрирование
+    val adminStats = MutableStateFlow<AdminStats?>(null)
+    val adminUsers = MutableStateFlow<List<AdminUser>>(emptyList())
+    val adminMessage = MutableStateFlow<String?>(null)
 
     // ---------- сервер и загрузки ----------
     val serverSession = serverStore.session
@@ -121,6 +176,16 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
         // автопродолжение: когда в очереди волны остаётся мало треков, дополняем её
         viewModelScope.launch {
             player.state.collect { st -> if (waveActive.value) maybeRefill(st) }
+        }
+    }
+
+    init {
+        // сохранённое настроение волны и тихая синхронизация при запуске
+        viewModelScope.launch {
+            WaveMood.entries.getOrNull(settingsStore.flow.first().defaultMood)?.let { waveMood.value = it }
+        }
+        viewModelScope.launch {
+            if (serverStore.session.value != null && waveApp.network.online.value) syncSilently()
         }
     }
 
@@ -360,7 +425,7 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
                 val device = Build.MODEL ?: "Android"
                 val auth = if (register) client.register(url, username.trim(), password, invite.trim().ifBlank { null }, device)
                 else client.login(url, username.trim(), password, device)
-                serverStore.save(url, auth.token, auth.username)
+                serverStore.save(url, auth.token, auth.username, auth.isAdmin)
                 serverMessage.value = "Подключено. Синхронизация…"
                 serverMessage.value = runSync()
             } catch (e: Exception) {
@@ -426,4 +491,154 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
             db.trackDao().setOffline(trackId, false)
         }
     }
+
+    // ---------- настройки ----------
+    fun setTheme(m: ThemeMode) { viewModelScope.launch { settingsStore.setTheme(m) } }
+    fun setAmoled(v: Boolean) { viewModelScope.launch { settingsStore.setAmoled(v) } }
+    fun setAccent(i: Int) { viewModelScope.launch { settingsStore.setAccent(i) } }
+    fun setDisplayName(n: String) { viewModelScope.launch { settingsStore.setName(n) } }
+    fun setMood(m: WaveMood) {
+        waveMood.value = m
+        viewModelScope.launch { settingsStore.setMood(m.ordinal) }
+    }
+
+    // ---------- поиск ----------
+    fun commitSearch(q: String) { viewModelScope.launch { settingsStore.addSearch(q) } }
+    fun clearSearchHistory() { viewModelScope.launch { settingsStore.clearSearchHistory() } }
+
+    // ---------- эквалайзер ----------
+    fun setEqEnabled(on: Boolean) {
+        viewModelScope.launch {
+            val levels = settings.value.eqLevels.ifEmpty { AudioFx.currentLevels() }
+            settingsStore.setEq(on, levels)
+        }
+    }
+
+    fun applyEqPreset(index: Int) {
+        viewModelScope.launch {
+            val levels = AudioFx.usePreset(index)
+            if (levels.isNotEmpty()) settingsStore.setEq(settings.value.eqEnabled, levels)
+        }
+    }
+
+    fun previewEq(levels: List<Int>) { AudioFx.desired.value = EqConfig(settings.value.eqEnabled, levels) }
+    fun commitEq(levels: List<Int>) { viewModelScope.launch { settingsStore.setEq(settings.value.eqEnabled, levels) } }
+
+    // ---------- таймер сна ----------
+    fun cancelSleep() {
+        sleepJob?.cancel()
+        sleepJob = null
+        sleepRemainingMs.value = null
+        sleepEndOfTrack.value = false
+    }
+
+    fun startSleepTimer(minutes: Int) {
+        cancelSleep()
+        val end = SystemClock.elapsedRealtime() + minutes * 60_000L
+        sleepJob = waveApp.appScope.launch {
+            while (true) {
+                val left = end - SystemClock.elapsedRealtime()
+                if (left <= 0) break
+                sleepRemainingMs.value = left
+                delay(1000)
+            }
+            player.pause()
+            sleepRemainingMs.value = null
+        }
+    }
+
+    fun sleepAfterThisTrack() {
+        cancelSleep()
+        sleepEndOfTrack.value = true
+        val startId = player.state.value.current?.id
+        sleepJob = waveApp.appScope.launch {
+            player.state.first { it.current?.id != startId || it.queue.isEmpty() }
+            player.pause()
+            sleepEndOfTrack.value = false
+        }
+    }
+
+    // ---------- данные ----------
+    fun resetDislikes() { viewModelScope.launch { db.favoriteDao().clearDislikes() } }
+
+    fun clearCoverCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            File(app.filesDir, "covers").listFiles()?.filter { it.name.startsWith("srv_") }?.forEach { it.delete() }
+            CoverCache.clear()
+        }
+    }
+
+    // ---------- аккаунт на сервере ----------
+    private suspend fun syncSilently() {
+        try {
+            sync.syncAll()
+            serverStore.setAdmin(client.isAdmin())
+        } catch (e: ApiException) {
+            if (e.code == 401) serverStore.expire()
+        } catch (e: Exception) {
+            // нет связи — не мешаем пользователю, синхронизируем в следующий раз
+        }
+    }
+
+    /** Для администратора сначала просит сервер пересканировать папку с музыкой, затем забирает каталог. */
+    fun refreshCatalog() {
+        val session = serverSession.value ?: return
+        if (serverBusy.value) return
+        viewModelScope.launch {
+            serverBusy.value = true
+            try {
+                if (session.isAdmin) {
+                    serverMessage.value = "Сервер ищет новые файлы…"
+                    client.startScan()
+                    delay(800)
+                    var waited = 0
+                    while (waited < 120 && client.scanRunning()) { delay(1000); waited++ }
+                }
+                serverMessage.value = "Синхронизация…"
+                serverMessage.value = runSync()
+                runCatching { serverStore.setAdmin(client.isAdmin()) }
+            } catch (e: Exception) {
+                serverMessage.value = friendly(e)
+            } finally {
+                serverBusy.value = false
+            }
+        }
+    }
+
+    fun changePassword(old: String, new: String) {
+        viewModelScope.launch {
+            serverMessage.value = try { client.changePassword(old, new); "Пароль изменён" } catch (e: Exception) { friendly(e) }
+        }
+    }
+
+    fun logoutEverywhere() {
+        viewModelScope.launch {
+            runCatching { client.logoutAll() }
+            disconnect()
+        }
+    }
+
+    // ---------- администратор ----------
+    fun loadAdmin() {
+        viewModelScope.launch {
+            try {
+                adminStats.value = client.adminStats()
+                adminUsers.value = client.adminUsers()
+            } catch (e: Exception) {
+                adminMessage.value = friendly(e)
+            }
+        }
+    }
+
+    private fun adminAction(okMessage: String, block: suspend () -> Unit) {
+        viewModelScope.launch {
+            adminMessage.value = try { block(); loadAdmin(); okMessage } catch (e: Exception) { friendly(e) }
+        }
+    }
+
+    fun adminDeleteUser(id: Int) = adminAction("Пользователь удалён") { client.adminDeleteUser(id) }
+    fun adminResetPassword(id: Int, password: String) = adminAction("Пароль сброшен, пользователь вышел из аккаунта") { client.adminResetPassword(id, password) }
+    fun adminSetAdmin(id: Int, isAdmin: Boolean) = adminAction(if (isAdmin) "Назначен администратором" else "Права администратора сняты") { client.adminSetAdmin(id, isAdmin) }
+    fun adminRotateInvite() = adminAction("Код приглашения обновлён") { client.adminRotateInvite() }
+    fun adminRescan() = adminAction("Сканирование запущено") { client.startScan(); Unit }
 }

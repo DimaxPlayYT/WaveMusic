@@ -1,8 +1,15 @@
 package com.wavemusic.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -10,16 +17,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
-import com.wavemusic.ui.theme.WaveAccent
-import com.wavemusic.ui.theme.glass
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Person
@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,7 +40,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -49,18 +53,17 @@ import androidx.navigation.compose.rememberNavController
 import com.wavemusic.ui.components.AddToPlaylistDialog
 import com.wavemusic.ui.components.ConfirmDialog
 import com.wavemusic.ui.components.EditTrackDialog
-import com.wavemusic.ui.components.FullPlayerSheet
+import com.wavemusic.ui.components.FullPlayerScreen
 import com.wavemusic.ui.components.MiniPlayer
 import com.wavemusic.ui.components.PlaylistEditDialog
 import com.wavemusic.ui.screens.HomeScreen
 import com.wavemusic.ui.screens.LibraryScreen
 import com.wavemusic.ui.screens.ProfileScreen
 import com.wavemusic.ui.screens.SearchScreen
-import com.wavemusic.ui.screens.WaveScreen
+import com.wavemusic.ui.theme.glass
 
 private enum class Dest(val route: String, val label: String, val icon: ImageVector) {
     Home("home", "Главная", Icons.Filled.Home),
-    Wave("wave", "Моя волна", Icons.Filled.GraphicEq),
     Search("search", "Поиск", Icons.Filled.Search),
     Library("library", "Медиатека", Icons.Filled.LibraryMusic),
     Profile("profile", "Профиль", Icons.Filled.Person),
@@ -73,6 +76,9 @@ fun WaveRoot(vm: WaveViewModel = viewModel()) {
     val current = entry?.destination?.route
     val playerState by vm.player.state.collectAsState()
     val likedIds by vm.likedIds.collectAsState()
+    val waveActive by vm.waveActive.collectAsState()
+    val sleepMs by vm.sleepRemainingMs.collectAsState()
+    val sleepEnd by vm.sleepEndOfTrack.collectAsState()
     var showPlayer by remember { mutableStateOf(false) }
 
     fun goTo(route: String) {
@@ -83,56 +89,91 @@ fun WaveRoot(vm: WaveViewModel = viewModel()) {
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            Column(Modifier.navigationBarsPadding()) {
-                MiniPlayer(state = playerState, onToggle = vm.player::togglePlay, onOpen = { showPlayer = true })
-                Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp).glass(RoundedCornerShape(28.dp))) {
-                    NavigationBar(containerColor = Color.Transparent, windowInsets = WindowInsets(0, 0, 0, 0)) {
-                        Dest.entries.forEach { d ->
-                            NavigationBarItem(
-                                selected = current == d.route,
-                                onClick = { goTo(d.route) },
-                                icon = { Icon(d.icon, d.label) },
-                                label = { Text(d.label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
-                                colors = NavigationBarItemDefaults.colors(indicatorColor = WaveAccent.copy(alpha = 0.22f)),
-                            )
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = {
+                Column(Modifier.navigationBarsPadding()) {
+                    MiniPlayer(state = playerState, onToggle = vm.player::togglePlay, onOpen = { showPlayer = true })
+                    Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp).glass(RoundedCornerShape(28.dp))) {
+                        NavigationBar(containerColor = Color.Transparent, windowInsets = WindowInsets(0, 0, 0, 0)) {
+                            Dest.entries.forEach { d ->
+                                NavigationBarItem(
+                                    selected = current == d.route,
+                                    onClick = { goTo(d.route) },
+                                    icon = { Icon(d.icon, d.label) },
+                                    label = { Text(d.label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
-            }
-        },
-    ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            // мягкое свечение сверху на чёрном фоне
-            Box(
-                Modifier.fillMaxWidth().height(260.dp).background(
-                    Brush.verticalGradient(listOf(WaveAccent.copy(alpha = 0.16f), Color.Transparent))
+            },
+        ) { padding ->
+            Box(Modifier.fillMaxSize().padding(padding)) {
+                // мягкое свечение сверху
+                Box(
+                    Modifier.fillMaxWidth().height(260.dp).background(
+                        Brush.verticalGradient(listOf(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), Color.Transparent))
+                    )
                 )
-            )
-            NavHost(nav, startDestination = Dest.Home.route) {
-                composable(Dest.Home.route) { HomeScreen(vm, onOpenServer = { goTo(Dest.Profile.route) }) }
-                composable(Dest.Wave.route) { WaveScreen(vm) }
-                composable(Dest.Search.route) { SearchScreen(vm) }
-                composable(Dest.Library.route) { LibraryScreen(vm) }
-                composable(Dest.Profile.route) { ProfileScreen(vm) }
+                NavHost(nav, startDestination = Dest.Home.route) {
+                    composable(Dest.Home.route) { HomeScreen(vm, onOpenServer = { goTo(Dest.Profile.route) }) }
+                    composable(Dest.Search.route) { SearchScreen(vm) }
+                    composable(Dest.Library.route) { LibraryScreen(vm) }
+                    composable(Dest.Profile.route) { ProfileScreen(vm) }
+                }
             }
+        }
+
+        AnimatedVisibility(
+            visible = showPlayer,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+        ) {
+            val currentId = playerState.current?.id
+            FullPlayerScreen(
+                player = vm.player,
+                waveActive = waveActive,
+                liked = currentId != null && currentId in likedIds,
+                onToggleLike = { currentId?.let(vm::toggleLike) },
+                sleepLabel = sleepMs?.let { "Сон через ${it / 60_000 + 1} мин" } ?: if (sleepEnd) "Сон после трека" else null,
+                onSleepClick = { vm.showSleepDialog.value = true },
+                onDismiss = { showPlayer = false },
+            )
         }
     }
 
-    if (showPlayer) {
-        val currentId = playerState.current?.id
-        FullPlayerSheet(
-            player = vm.player,
-            liked = currentId != null && currentId in likedIds,
-            onToggleLike = { currentId?.let(vm::toggleLike) },
-            onDismiss = { showPlayer = false },
-        )
-    }
+    BackHandler(enabled = showPlayer) { showPlayer = false }
 
     DialogHost(vm)
+    SleepDialogHost(vm)
     MissingFileDialog(vm, playerState.errorTrackId)
+}
+
+@Composable
+private fun SleepDialogHost(vm: WaveViewModel) {
+    val show by vm.showSleepDialog.collectAsState()
+    val active = vm.sleepRemainingMs.collectAsState().value != null || vm.sleepEndOfTrack.collectAsState().value
+    if (!show) return
+    val close = { vm.showSleepDialog.value = false }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("Таймер сна") },
+        text = {
+            Column {
+                listOf(15, 30, 45, 60).forEach { m ->
+                    Text("Через $m мин", Modifier.fillMaxWidth().clickable { vm.startSleepTimer(m); close() }.padding(vertical = 12.dp))
+                }
+                Text("После текущего трека", Modifier.fillMaxWidth().clickable { vm.sleepAfterThisTrack(); close() }.padding(vertical = 12.dp))
+            }
+        },
+        confirmButton = { if (active) TextButton({ vm.cancelSleep(); close() }) { Text("Выключить таймер") } },
+        dismissButton = { TextButton(close) { Text("Закрыть") } },
+    )
 }
 
 @Composable
