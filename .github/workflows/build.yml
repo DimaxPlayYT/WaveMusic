@@ -4,12 +4,23 @@ on:
     branches: [main, master]
   pull_request:
   workflow_dispatch:
+    inputs:
+      sign:
+        type: boolean
+        description: 'Подписать APK постоянным ключом (только из доверенной ветки main)'
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
-  build:
+  update-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -17,9 +28,131 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
-      - name: Build debug APK
-        run: gradle assembleDebug --stacktrace
+      - name: Install, launch and update on Android 14
+        run: bash ci/update-test.sh
+      - name: Emulator screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: WaveMusic-Android-check
+          path: smoke/*.png
+          if-no-files-found: ignore
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - working-directory: wave-server
+        run: |
+          python -m pip install -r requirements.txt httpx pytest
+          python -m compileall -q run.py wave_server
+          python -m pytest -q tests
       - uses: actions/upload-artifact@v4
         with:
-          name: WaveMusic-debug-apk
+          name: Wave-Server
+          path: |
+            wave-server/
+            !wave-server/**/__pycache__/
+            !wave-server/.pytest_cache/
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Unit tests and APK
+        run: |
+          gradle -Dorg.gradle.jvmargs="-Xmx5g -Dfile.encoding=UTF-8" --max-workers=2 packageSigner :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --stacktrace
+          gradle -Dorg.gradle.jvmargs="-Xmx5g -Dfile.encoding=UTF-8" --max-workers=2 :app:assembleParallel --stacktrace
+      - name: Print test results
+        run: grep -h '<testsuite ' app/build/test-results/testDebugUnitTest/*.xml
+      - name: Compare public certificates with the last APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          echo "TOOLS=$tools" >> "$GITHUB_ENV"
+          if test -f artifacts/WaveMusic-v0.7.0-debug.apk; then
+            "$tools/apksigner" verify --print-certs artifacts/WaveMusic-v0.7.0-debug.apk | grep 'certificate SHA-256' > "$RUNNER_TEMP/previous"
+            tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/previous"
+            cp "$RUNNER_TEMP/previous" build/wave-sign/previous.txt
+          fi
+      - name: Smoke test the local signing kit with a disposable CI key
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp -R build/wave-sign build/wave-parallel
+          rm -f build/wave-parallel/previous.txt
+          cp app/build/outputs/apk/parallel/*.apk build/wave-parallel/app-release-unsigned.apk
+          cp app/build/outputs/apk/release/app-release-unsigned.apk build/wave-sign/
+          cd build/wave-sign
+          export WAVE_TEST_PASS="$(openssl rand -hex 24)"
+          key="$RUNNER_TEMP/test.p12"
+          trap 'rm -f "$key" WaveMusic-release.apk' EXIT
+          keytool -genkeypair -alias wave -keystore "$key" -storetype PKCS12 -storepass:env WAVE_TEST_PASS -keyalg RSA -keysize 2048 -validity 2 -dname "CN=CI test"
+          java -cp "lib/*" WaveSign.java "$key"
+          "$TOOLS/apksigner" verify WaveMusic-release.apk
+          "$TOOLS/aapt" dump badging WaveMusic-release.apk | grep "^package: name='com.wavemusic' "
+          "$TOOLS/aapt" dump badging ../wave-parallel/app-release-unsigned.apk | grep "^package: name='com.wavemusic.parallel' "
+          "$TOOLS/aapt" dump badging ../../app/build/outputs/apk/debug/app-debug.apk | grep "^package: name='com.wavemusic.preview' "
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WaveMusic-Windows-Parallel
+          path: build/wave-parallel/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WaveMusic-Windows
+          path: build/wave-sign/
+          if-no-files-found: error
+      - name: Test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: WaveMusic-debug-test-only
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WaveMusic-unsigned
+          path: app/build/outputs/apk/release/*-unsigned.apk
+          if-no-files-found: error
+      - name: Sign and verify release
+        if: github.event_name == 'workflow_dispatch' && inputs.sign && github.ref == 'refs/heads/main'
+        env:
+          STORE: ${{ secrets.WAVE_KEYSTORE_B64 }}
+          STORE_PASS: ${{ secrets.WAVE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.WAVE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.WAVE_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${STORE:?Missing WAVE_KEYSTORE_B64}" "${STORE_PASS:?Missing WAVE_STORE_PASSWORD}" "${KEY_ALIAS:?Missing WAVE_KEY_ALIAS}"
+          export KEY_PASS="${KEY_PASS:-$STORE_PASS}"
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$STORE" | base64 --decode > "$key"
+          "$TOOLS/apksigner" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out WaveMusic-release.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          "$TOOLS/apksigner" verify --print-certs WaveMusic-release.apk | grep 'certificate SHA-256' > "$RUNNER_TEMP/current"
+          cat "$RUNNER_TEMP/current" >> "$GITHUB_STEP_SUMMARY"
+          if test -f "$RUNNER_TEMP/previous" && ! diff -q <(awk '{print $NF}' "$RUNNER_TEMP/previous" | sort -u) <(awk '{print $NF}' "$RUNNER_TEMP/current" | sort -u) >/dev/null; then
+            echo "::warning::Certificate differs from 0.7.0. Back up your data before switching."
+          fi
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.sign && github.ref == 'refs/heads/main'
+        with:
+          name: WaveMusic-signed
+          path: WaveMusic-release.apk
+          if-no-files-found: error

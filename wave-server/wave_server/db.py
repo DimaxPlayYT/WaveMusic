@@ -2,6 +2,17 @@ import sqlite3
 from pathlib import Path
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS artists(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE, bio TEXT, image_version INTEGER, updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS wave_aliases(
+    alias TEXT PRIMARY KEY, artist_id INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS wave_edits(
+    track_id TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT, album TEXT
+);
+
 CREATE TABLE IF NOT EXISTS users(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -76,6 +87,11 @@ def init_db(path) -> None:
     conn = connect(path)
     try:
         conn.executescript(SCHEMA)
+        if "artist_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(tracks)")}:
+            conn.execute("ALTER TABLE tracks ADD COLUMN artist_id INTEGER")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_artist_id ON tracks(artist_id)")
+        from .catalog import link_artists
+        link_artists(conn)
         conn.commit()
     finally:
         conn.close()

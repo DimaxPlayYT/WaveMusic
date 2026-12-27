@@ -53,7 +53,7 @@ class ShelfBuilder(private val recommender: WaveRecommender) {
 
         // 5. Вы часто слушаете
         add("frequent", "Вы часто слушаете", null,
-            playable.filter { (stats[it.id]?.plays ?: 0) >= 3 }.sortedByDescending { stats[it.id]!!.plays }.take(15))
+            playable.filter { (stats[it.id]?.plays ?: 0) >= 3 && stats[it.id]?.disliked != true && recommender.signal(stats.getValue(it.id)) > 0 }.sortedByDescending { stats[it.id]!!.plays }.take(15))
 
         // 6. Недавно слушали
         add("recent", "Недавно слушали", null, recent.take(15), min = 1)

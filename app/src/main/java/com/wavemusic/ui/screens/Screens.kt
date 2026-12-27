@@ -51,7 +51,7 @@ private fun greeting(): String = when (Calendar.getInstance().get(Calendar.HOUR_
 }
 
 @Composable
-fun HomeScreen(vm: WaveViewModel, onOpenServer: () -> Unit) {
+fun HomeScreen(vm: WaveViewModel, bottom: androidx.compose.ui.unit.Dp, onOpenServer: () -> Unit) {
     val tracks by vm.tracks.collectAsState()
     val shelves by vm.shelves.collectAsState()
     val artists by vm.artists.collectAsState()
@@ -63,7 +63,7 @@ fun HomeScreen(vm: WaveViewModel, onOpenServer: () -> Unit) {
     val name = settings.displayName.ifBlank { session?.username ?: "" }
     val artistItems = remember(tracks, artists) { buildArtistItems(tracks, artists).take(15) }
 
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottom + 10.dp)) {
         item {
             Text(
                 if (name.isBlank()) greeting() else "${greeting()}, $name",

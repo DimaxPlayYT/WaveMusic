@@ -63,7 +63,7 @@ import com.wavemusic.ui.components.ConfirmDialog
 import com.wavemusic.ui.theme.AccentPresets
 import com.wavemusic.ui.theme.glass
 
-private const val APP_VERSION = "0.7.0"
+private const val APP_VERSION = "0.8.0"
 
 private fun formatDuration(ms: Long): String {
     val min = ms / 60_000
@@ -246,6 +246,25 @@ fun ProfileScreen(vm: WaveViewModel) {
         DownloadsSection(vm)
 
         // ---------- рекомендации ----------
+        Section("Звучание") {
+            Text("Плавный переход между треками", style = MaterialTheme.typography.titleSmall)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0, 2, 4, 6, 8).forEach { s ->
+                    FilterChip(settings.crossfade == s, { vm.setFade(s) },
+                        label = { Text(if (s == 0) "Выкл." else "$s с") })
+                }
+            }
+            Hint("Для локальных и скачанных песен. Пропускается при повторе трека и таймере до конца песни.")
+            Text("Качество с сервера", style = MaterialTheme.typography.titleSmall)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0, 128, 192).forEach { kbps ->
+                    FilterChip(settings.streamRate == kbps, { vm.setRate(kbps) },
+                        label = { Text(if (kbps == 0) "Оригинал" else "$kbps кбит/с") })
+                }
+            }
+            Hint("Сжатие требует Wave Server 0.8 с FFmpeg. Иначе играет оригинал. Загрузки всегда в исходном качестве.")
+        }
+
         Section("Рекомендации") {
             Text("Настроение «Моей волны»", style = MaterialTheme.typography.titleSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -253,7 +272,7 @@ fun ProfileScreen(vm: WaveViewModel) {
                     FilterChip(selected = mood == m, onClick = { vm.setMood(m) }, label = { Text(m.label) })
                 }
             }
-            Hint("«Знакомое» — больше любимых исполнителей, «Новое» — чаще незнакомая музыка.")
+            Hint("Доля новых треков — примерно 10%, 25% или 50%. При смене режима текущая песня продолжит играть.")
             OutlinedButton({ confirmDislikes = true }) { Text("Сбросить «Не рекомендовать»") }
         }
 

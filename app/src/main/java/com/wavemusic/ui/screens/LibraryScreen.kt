@@ -50,6 +50,7 @@ import com.wavemusic.ui.components.ConfirmDialog
 import com.wavemusic.ui.components.buildArtistItems
 import com.wavemusic.ui.components.CoverImage
 import com.wavemusic.ui.components.EmptyState
+import com.wavemusic.ui.theme.glass
 
 private const val UNKNOWN_ARTIST = "Неизвестный исполнитель"
 private const val NO_ALBUM = "Без альбома"
@@ -61,7 +62,7 @@ private enum class LibTab(val title: String) {
 
 private sealed interface Detail {
     data class Artist(val name: String) : Detail
-    data class Album(val title: String) : Detail
+    data class Album(val title: String, val artist: String?) : Detail
     data class Playlist(val id: String) : Detail
 }
 
@@ -72,6 +73,7 @@ fun LibraryScreen(vm: WaveViewModel) {
     val recent by vm.recentTracks.collectAsState()
     val frequent by vm.frequentTracks.collectAsState()
     val playlists by vm.playlists.collectAsState()
+    val artwork by vm.playlistCovers.collectAsState()
     val counts by vm.playlistCounts.collectAsState()
     val folders by vm.folders.collectAsState()
     val message by vm.importMessage.collectAsState()
@@ -100,8 +102,22 @@ fun LibraryScreen(vm: WaveViewModel) {
                 TrackList(vm, list)
             }
             is Detail.Album -> {
-                val list = tracks.filter { (it.albumTitle ?: NO_ALBUM) == d.title }
-                DetailHeader(d.title, "Композиций: ${list.size}", onBack = { detail = null })
+                val list = tracks.filter { (it.albumTitle ?: NO_ALBUM) == d.title && it.artistName == d.artist }
+                DetailHeader(d.title, d.artist ?: UNKNOWN_ARTIST, onBack = { detail = null })
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).glass().padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CoverImage(list.firstNotNullOfOrNull { it.coverUri }, 90.dp, 18.dp)
+                    Column(Modifier.weight(1f)) {
+                        val minutes = list.sumOf { it.durationMs ?: 0L } / 60_000
+                        Text(listOfNotNull(list.firstNotNullOfOrNull { it.year }?.toString(),
+                            list.firstNotNullOfOrNull { it.genre }).joinToString(" · "), maxLines = 1,
+                            style = MaterialTheme.typography.titleMedium)
+                        Text("${list.size} тр. · $minutes мин", style = MaterialTheme.typography.bodyMedium)
+                        if (list.any { it.sourceId == "server" && it.id !in dlIds }) {
+                            TextButton({ vm.download(list) }) { Text("Скачать альбом") }
+                        }
+                    }
+                }
                 PlayRow(vm, list)
                 TrackList(vm, list)
             }
@@ -194,14 +210,26 @@ fun LibraryScreen(vm: WaveViewModel) {
                         Button({ vm.dialog.value = UiDialog.EditPlaylist(null) }, Modifier.padding(horizontal = 16.dp)) { Text("Создать плейлист") }
                         LazyColumn {
                             items(playlists, key = { it.id }) { p ->
-                                GroupRow(p.name, "Композиций: ${counts[p.id] ?: 0}", null) {
+                                GroupRow(p.name, "Композиций: ${counts[p.id] ?: 0}", p.coverUri ?: artwork[p.id]) {
                                     vm.openPlaylistId.value = p.id; detail = Detail.Playlist(p.id)
                                 }
                             }
                         }
                     }
                     LibTab.Artists -> ArtistGrid(vm, tracks, serverArtists)
-                    LibTab.Albums -> GroupList(tracks.groupBy { it.albumTitle ?: NO_ALBUM }) { detail = Detail.Album(it) }
+                    LibTab.Albums -> {
+                        val albums = remember(tracks) {
+                            tracks.groupBy { Detail.Album(it.albumTitle ?: NO_ALBUM, it.artistName) }
+                                .entries.sortedBy { it.key.title.lowercase() }
+                        }
+                        if (albums.isEmpty()) EmptyState("Пока пусто", "Добавьте музыку в библиотеку.")
+                        else LazyColumn {
+                            items(albums) { (album, songs) ->
+                                GroupRow(album.title, (album.artist ?: UNKNOWN_ARTIST) + " · " + songs.size + " тр.",
+                                    songs.firstNotNullOfOrNull { it.coverUri }) { detail = album }
+                            }
+                        }
+                    }
                 }
             }
         }

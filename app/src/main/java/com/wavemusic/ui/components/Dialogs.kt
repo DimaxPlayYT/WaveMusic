@@ -5,6 +5,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import com.wavemusic.catalog.MetadataSearch
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -77,17 +83,61 @@ fun EditTrackDialog(
     var artist by remember { mutableStateOf(track.artistName ?: "") }
     var album by remember { mutableStateOf(track.albumTitle ?: "") }
     var cover by remember { mutableStateOf<Uri?>(null) }
+    val scope = rememberCoroutineScope()
+    var clientId by remember { mutableStateOf("") }
+    var showLookup by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var candidate by remember { mutableStateOf<Track?>(null) }
+    var hint by remember { mutableStateOf("") }
+    fun lookup(jamendo: Boolean) {
+        if (busy || title.isBlank()) return
+        busy = true
+        hint = "Поиск…"
+        candidate = null
+        scope.launch {
+            try {
+                candidate = if (jamendo) MetadataSearch.jamendo(title, artist, clientId)
+                    else MetadataSearch.findTrackInfo(title, artist)
+                hint = if (candidate == null) "Совпадений нет" else ""
+            } catch (e: java.io.IOException) {
+                hint = "Сервис недоступен"
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                hint = "Не удалось получить данные"
+            } finally { busy = false }
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { cover = it }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Редактировать") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(title, { title = it }, label = { Text("Название") }, singleLine = true)
                 OutlinedTextField(artist, { artist = it }, label = { Text("Исполнитель") }, singleLine = true, modifier = Modifier.padding(top = 8.dp))
                 OutlinedTextField(album, { album = it }, label = { Text("Альбом") }, singleLine = true, modifier = Modifier.padding(top = 8.dp))
-                OutlinedButton(onClick = { picker.launch(arrayOf("image/*")) }, modifier = Modifier.padding(top = 8.dp)) {
+                if (track.sourceId != "server") OutlinedButton(onClick = { picker.launch(arrayOf("image/*")) }, modifier = Modifier.padding(top = 8.dp)) {
                     Text(if (cover == null) "Выбрать обложку" else "Обложка выбрана")
+                }
+                TextButton({ showLookup = !showLookup }) { Text(if (showLookup) "Скрыть поиск" else "Найти данные о песне") }
+                if (showLookup) {
+                    Text("По нажатию выбранный сервис получит название и исполнителя.")
+                    TextButton({ lookup(false) }, enabled = !busy && title.isNotBlank()) { Text("Найти в MusicBrainz") }
+                    OutlinedTextField(clientId, { clientId = it }, singleLine = true, label = { Text("Jamendo Client ID") })
+                    TextButton({ lookup(true) }, enabled = !busy && clientId.isNotBlank() && title.isNotBlank()) {
+                        Text("Найти в Jamendo")
+                    }
+                    if (hint.isNotEmpty()) Text(hint)
+                    candidate?.let { hit ->
+                        Text(listOfNotNull(hit.title, hit.artistName, hit.albumTitle).joinToString(" · "))
+                        OutlinedButton({
+                            title = hit.title
+                            artist = hit.artistName?.takeIf { it.isNotBlank() } ?: artist
+                            album = hit.albumTitle?.takeIf { it.isNotBlank() } ?: album
+                            showLookup = false
+                            candidate = null
+                        }) { Text("Подставить в форму") }
+                    }
                 }
             }
         },

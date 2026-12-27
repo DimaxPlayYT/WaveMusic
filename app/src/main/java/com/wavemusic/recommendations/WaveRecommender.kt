@@ -22,6 +22,7 @@ data class TrackStats(
     val completion: Double = -1.0,
     /** Сколько раз трек слушали ночью / утром / днём / вечером. */
     val buckets: List<Int> = emptyList(),
+    val early: Double = 0.0, // быстрые пропуски, половинный вес через неделю
 )
 
 /** «Похожее на»: радио исполнителя или трека. */
@@ -30,8 +31,7 @@ data class Seed(val artists: Set<String> = emptySet(), val trackIds: Set<String>
 /**
  * Рекомендации «Моей волны» и подборок. Учитывает лайки, дизлайки, повторы, пропуски, дослушивание,
  * плейлисты, давность, время суток и «соседей» — треки, которые вы обычно слушаете подряд.
- * Строит вкус по исполнителям, жанрам и альбомам, подмешивает новое и не ставит подряд больше
- * двух треков одного исполнителя. Не зависит от Android — можно тестировать отдельно.
+ * Учитывает исполнителей, жанры и альбомы, подмешивает новое и разносит песни одного артиста. Не зависит от Android — можно тестировать отдельно.
  */
 class WaveRecommender(private val random: Random = Random.Default) {
 
@@ -46,68 +46,112 @@ class WaveRecommender(private val random: Random = Random.Default) {
         neighbors: Map<String, Map<String, Int>> = emptyMap(),
         hourBucket: Int = -1,
         seed: Seed? = null,
+        tail: List<Track> = emptyList(),
     ): List<Track> {
-        val pool = candidates.filter { it.id !in exclude && stats[it.id]?.disliked != true }
-        if (pool.isEmpty() || count <= 0) return emptyList()
+        if (count <= 0 || candidates.isEmpty()) return emptyList()
+        val hidden = allTracks.asSequence().filter { it.id in exclude || stats[it.id]?.disliked == true }
+            .map(::recordingKey).toHashSet()
+        val pool = candidates.filter {
+            it.id !in exclude && stats[it.id]?.disliked != true && recordingKey(it) !in hidden
+        }
+        if (pool.isEmpty()) return emptyList()
 
         val artistAff = affinity(allTracks, stats) { it.artistName }
         val genreAff = affinity(allTracks, stats) { it.genre }
-        val albumAff = affinity(allTracks, stats) { it.albumTitle }
-        val hasProfile = artistAff.isNotEmpty() || genreAff.isNotEmpty()
-
+        val albumAff = affinity(allTracks, stats, ::albumKey)
+        val seeds = seed?.copy(artists = seed.artists.mapNotNull(::key).toSet())
+        val seedGenres = allTracks.asSequence().filter {
+            seeds != null && (it.id in seeds.trackIds || key(it.artistName) in seeds.artists)
+        }.mapNotNull { key(it.genre) }.toSet()
+        val last = tail.lastOrNull()?.id
         val co = normalized(pool.associate { t ->
-            t.id to (neighbors[t.id]?.entries?.sumOf { (n, w) -> w * maxOf(signal(stats[n] ?: TrackStats()), 0.0) } ?: 0.0)
+            t.id to (neighbors[t.id]?.entries?.sumOf { (n, w) ->
+                val st = stats[n]
+                if (st == null || st.disliked) 0.0
+                else ln(1.0 + w) * (signal(st).coerceAtLeast(0.0) + if (n == last) 1.0 else 0.0)
+            } ?: 0.0)
         })
-        val seedGenres = seed?.trackIds?.mapNotNull { id -> allTracks.firstOrNull { it.id == id }?.genre?.let(::key) }?.toSet() ?: emptySet()
-        val seedCo = if (seed == null || seed.trackIds.isEmpty()) emptyMap() else normalized(pool.associate { t ->
-            t.id to (neighbors[t.id]?.entries?.sumOf { (n, w) -> if (n in seed.trackIds) w.toDouble() else 0.0 } ?: 0.0)
+        val seedCo = if (seeds == null || seeds.trackIds.isEmpty()) emptyMap() else normalized(pool.associate { t ->
+            t.id to (neighbors[t.id]?.entries?.sumOf { (n, w) -> if (n in seeds.trackIds) w.toDouble() else 0.0 } ?: 0.0)
         })
 
-        val ranked = pool
-            .map { it to score(it, stats[it.id] ?: TrackStats(), artistAff, genreAff, albumAff, now, co[it.id] ?: 0.0, hourBucket, seed, seedGenres, seedCo[it.id] ?: 0.0) }
-            .sortedByDescending { it.second }
-            .map { it.first }
-
-        // «знакомое» — исполнитель или жанр с положительной симпатией; остальное — «новое»
-        val exploit = mutableListOf<Track>()
-        val explore = mutableListOf<Track>()
-        for (t in ranked) {
-            val seedMatch = seed != null && key(t.artistName) in seed.artists
-            val known = seedMatch ||
-                (artistAff[key(t.artistName)] ?: 0.0) > 0.0 ||
-                (genreAff[key(t.genre)] ?: 0.0) > 0.0 ||
-                stats[t.id]?.liked == true
-            if (!hasProfile || known) exploit += t else explore += t
+        data class Candidate(val track: Track, val artist: String?, val album: String?,
+            val fresh: Boolean, val rank: Double, val early: Double)
+        val ranked = LinkedHashMap<String, Candidate>()
+        for (track in pool) {
+            val st = stats[track.id] ?: TrackStats()
+            val rank = score(track, st, artistAff, genreAff, albumAff, now, co[track.id] ?: 0.0,
+                hourBucket, seeds, seedGenres, seedCo[track.id] ?: 0.0)
+            val id = recordingKey(track)
+            val existing = ranked[id]
+            if (existing == null || rank > existing.rank ||
+                (rank == existing.rank && track.availableOffline && !existing.track.availableOffline)) {
+                ranked[id] = Candidate(track, key(track.artistName), albumKey(track),
+                    st.plays == 0 && !st.liked && st.playlists == 0, rank, st.early)
+            }
         }
 
-        val result = ArrayList<Track>(min(count, pool.size))
-        val recentArtists = ArrayList<String?>()
-        while (result.size < count && (exploit.isNotEmpty() || explore.isNotEmpty())) {
-            val wantExplore = explore.isNotEmpty() && (exploit.isEmpty() || random.nextDouble() < exploreRatio)
-            val first = if (wantExplore) explore else exploit
-            val second = if (wantExplore) exploit else explore
-            // сначала ищем трек, не нарушающий «не больше 2 подряд одного исполнителя», в обоих списках
-            val t = pickFrom(first, recentArtists, strict = true)
-                ?: pickFrom(second, recentArtists, strict = true)
-                ?: pickFrom(if (first.isNotEmpty()) first else second, recentArtists, strict = false)
-                ?: break
-            result += t
-            recentArtists += key(t.artistName)
+        val lastTrack = HashMap<String, Int>()
+        val lastArtist = HashMap<String, Int>()
+        val lastAlbum = HashMap<String, Int>()
+        fun remember(t: Track, index: Int) {
+            lastTrack[recordingKey(t)] = index
+            key(t.artistName)?.let { lastArtist[it] = index }
+            albumKey(t)?.let { lastAlbum[it] = index }
+        }
+        val history = tail.takeLast(30)
+        history.forEachIndexed { i, t -> remember(t, i - history.size) }
+        val result = ArrayList<Track>(min(count, ranked.size))
+        var discoveries = 0
+        while (result.size < count && ranked.isNotEmpty()) {
+            val i = result.size
+            val wantNew = discoveries < ((i + 1) * exploreRatio.coerceIn(0.0, 1.0) + 0.5).toInt()
+            val best = ranked.entries.maxByOrNull { (id, c) ->
+                val gap = i - (lastTrack[id] ?: -100)
+                val repeatCost = when {
+                    gap == 1 -> 60.0
+                    id in lastTrack -> 16.0 + (31 - gap).coerceAtLeast(0) * 0.25
+                    else -> 0.0
+                }
+                val artistGap = i - (lastArtist[c.artist] ?: -100)
+                val artistCost = when {
+                    seeds != null && c.artist in seeds.artists -> if (artistGap == 1) 0.85 else 0.0
+                    artistGap == 1 -> 8.0
+                    artistGap == 2 -> 1.15
+                    artistGap == 3 -> 0.42
+                    else -> 0.0
+                }
+                val albumCost = if (i - (lastAlbum[c.album] ?: -100) <= 3) 0.30 else 0.0
+                val discovery = if (c.fresh == wantNew && seeds == null) 1.45 else 0.0
+                val skipCost = if (seeds != null && c.artist in seeds.artists) 0.0 else 1.6 * c.early.coerceIn(0.0, 2.0)
+                c.rank + discovery + random.nextDouble() * 0.42 - repeatCost - artistCost - albumCost - skipCost
+            } ?: break
+            val chosen = best.value
+            ranked.remove(best.key)
+            if (chosen.fresh) discoveries++
+            result.add(chosen.track)
+            remember(chosen.track, i)
         }
         return result
     }
 
-    /** Реакция на один трек: лайк, повторы, дослушивание и плейлисты повышают; пропуски и дизлайк понижают. */
+    fun recordingKey(t: Track): String {
+        val artist = key(t.artistName) ?: return "id:" + t.id
+        val title = key(t.title) ?: return "id:" + t.id
+        return artist + "\u0000" + title
+    }
+
+    private fun albumKey(t: Track): String? = key(t.albumTitle)?.let { (key(t.artistName) ?: "") + "\u0000" + it }
+
+    /** Не награждаем пропущенные треки за сам факт запуска. */
     fun signal(s: TrackStats): Double {
-        var v = 0.0
-        if (s.liked) v += 3.0
-        if (s.disliked) v -= 2.0
-        v += 0.8 * ln(1.0 + s.plays)
-        v += 0.6 * tanh(s.recent)
-        v += 0.5 * min(s.playlists, 3)
-        if (s.plays > 0) v -= 1.5 * (s.skips.toDouble() / s.plays)
-        if (s.completion >= 0) v += 0.5 * (s.completion - 0.5)
-        return v
+        if (s.disliked) return -2.5
+        val finish = if (s.completion < 0) 0.5 else s.completion
+        val effective = (s.plays - s.skips).coerceAtLeast(0) * finish
+        val skipShare = s.skips.toDouble() / s.plays.coerceAtLeast(1)
+        return (if (s.liked) 3.0 else 0.0) + 0.85 * ln(1 + effective) +
+            0.75 * tanh(s.recent) + 0.5 * min(s.playlists, 3) +
+            0.7 * (finish - 0.5) - 1.8 * skipShare * (1 - finish) - 0.9 * tanh(s.early)
     }
 
     private fun normalized(m: Map<String, Double>): Map<String, Double> {
@@ -118,15 +162,20 @@ class WaveRecommender(private val random: Random = Random.Default) {
 
     private fun affinity(all: List<Track>, stats: Map<String, TrackStats>, attr: (Track) -> String?): Map<String, Double> {
         val sums = HashMap<String, Double>()
+        val counts = HashMap<String, Int>()
         for (t in all) {
             val st = stats[t.id] ?: continue
             val k = key(attr(t)) ?: continue
             val v = signal(st)
-            if (v != 0.0) sums.merge(k, v) { a, b -> a + b }
+            if (v != 0.0) {
+                sums.merge(k, v) { a, b -> a + b }
+                counts.merge(k, 1, Int::plus)
+            }
         }
+        for ((k, n) in counts) sums[k] = sums.getValue(k) / kotlin.math.sqrt(n + 2.0)
         val max = sums.values.maxOfOrNull { abs(it) } ?: return emptyMap()
         if (max == 0.0) return emptyMap()
-        return sums.mapValues { it.value / max }
+        return sums.mapValues { it.value / max.coerceAtLeast(1.25) }
     }
 
     private fun score(
@@ -141,10 +190,11 @@ class WaveRecommender(private val random: Random = Random.Default) {
         val aff = artistAff[key(t.artistName)] ?: 0.0
         sc += 0.50 * (if (seedMatch) maxOf(aff, 0.0) else aff)
         sc += 0.25 * (genreAff[key(t.genre)] ?: 0.0)
-        sc += 0.15 * (albumAff[key(t.albumTitle)] ?: 0.0)
+        sc += 0.15 * (albumAff[albumKey(t)] ?: 0.0)
         sc += 0.30 * coScore // обычно слушаете подряд с любимыми
-        if (st.liked) sc += 0.35
-        if (st.plays == 0) sc += 0.15 // ещё не слушали — небольшой бонус новизны
+        sc += 0.62 * tanh(signal(st) / 2.2)
+        if (st.liked) sc += 0.28
+        if (st.plays == 0) sc += 0.08 // ещё не слушали — небольшой бонус новизны
         if (st.completion >= 0) sc += 0.20 * (st.completion - 0.5)
         if (hourBucket in 0..3 && st.buckets.size == 4) {
             val total = st.buckets.sum()
@@ -152,38 +202,18 @@ class WaveRecommender(private val random: Random = Random.Default) {
         }
         if (st.lastPlayed > 0) {
             val hours = (now - st.lastPlayed) / 3_600_000.0
-            if (hours < 2) sc -= 0.7 else if (hours < 24) sc -= 0.25 // не крутим только что игравшее
+            if (hours < 2) sc -= 1.7 else if (hours < 24) sc -= 0.42 // не крутим только что игравшее
         }
-        if (!seedMatch && st.plays >= 2 && st.skips.toDouble() / st.plays > 0.6) sc -= 0.5
+        if (!seedMatch && st.completion < 0.6 && st.plays >= 2 && st.skips.toDouble() / st.plays > 0.6) sc -= 0.5
         if (seed != null) {
-            if (seedMatch) sc += 2.0
+            if (seedMatch) sc += 3.5
             if (key(t.genre) in seedGenres) sc += 0.3
             sc += 0.8 * seedCo
         }
-        sc += random.nextDouble(-0.12, 0.12) // небольшая случайность для разнообразия
         return sc
     }
 
-    /**
-     * Берёт трек из верхней части списка (с уклоном к лучшим), избегая 3 подряд одного исполнителя.
-     * При strict = true возвращает null, если подходящего трека нет.
-     */
-    private fun pickFrom(list: MutableList<Track>, recentArtists: List<String?>, strict: Boolean): Track? {
-        if (list.isEmpty()) return null
-        val window = min(list.size, 40)
-        val last2 = recentArtists.takeLast(2)
-        fun violates(t: Track): Boolean {
-            val k = key(t.artistName)
-            return k != null && last2.size == 2 && last2.all { it == k }
-        }
-        repeat(6) {
-            val r = random.nextDouble()
-            val idx = (window * r * r * r).toInt().coerceAtMost(window - 1) // уклон к лучшим
-            if (!violates(list[idx])) return list.removeAt(idx)
-        }
-        for (i in 0 until window) if (!violates(list[i])) return list.removeAt(i)
-        return if (strict) null else list.removeAt(0)
-    }
-
-    private fun key(s: String?): String? = s?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    private val spaces = Regex("\\s+")
+    private fun key(s: String?): String? = s?.trim()?.lowercase()?.replace('ё', 'е')
+        ?.replace(spaces, " ")?.takeIf { it.isNotEmpty() }
 }

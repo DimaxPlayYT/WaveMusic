@@ -237,6 +237,16 @@ class ServerClient(private val context: Context, private val store: ServerStore)
         out
     }
 
+    suspend fun lyrics(id: String): String = withContext(Dispatchers.IO) {
+        JSONObject(call("GET", "/api/tracks/$id/lyrics")).optString("text")
+    }
+
+    suspend fun updateTrack(id: String, title: String, artist: String?, album: String?) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("title", title).put("artist", artist ?: "").put("album", album ?: "")
+        call("PUT", "/api/admin/tracks/$id", body)
+        Unit
+    }
+
     // ---------- лайки ----------
     suspend fun likes(): List<ServerLike> = withContext(Dispatchers.IO) {
         val arr = JSONObject(call("GET", "/api/likes")).getJSONArray("likes")
@@ -255,6 +265,18 @@ class ServerClient(private val context: Context, private val store: ServerStore)
     }
 
     // ---------- история ----------
+    suspend fun recentHistory() = withContext(Dispatchers.IO) {
+        val entries = JSONObject(call("GET", "/api/history/recent?limit=1000")).getJSONArray("history")
+        List(entries.length()) {
+            val e = entries.getJSONObject(it)
+            com.wavemusic.data.model.ListeningHistory(
+                trackId = SERVER_PREFIX + e.getString("track_id"),
+                playedAt = e.getLong("played_at"), listenedMs = e.getLong("listened_ms"),
+                skipped = e.optBoolean("skipped") || e.optInt("skipped") == 1
+            )
+        }
+    }
+
     suspend fun postHistory(entries: List<JSONObject>) = withContext(Dispatchers.IO) {
         call("POST", "/api/history", JSONObject().put("entries", JSONArray(entries))); Unit
     }

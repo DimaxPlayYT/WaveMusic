@@ -18,8 +18,11 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.ThumbDown
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import com.wavemusic.ui.theme.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,21 +55,26 @@ fun WaveHero(vm: WaveViewModel, modifier: Modifier = Modifier) {
     val playing = active && ps.isPlaying
     val cur = ps.current
     val white = Color.White
+    val backdrop = rememberBackdrop()
 
     Box(modifier.fillMaxWidth().clip(RoundedCornerShape(32.dp)).background(Color(0xFF07100C))) {
-        WaveBlobs(active = playing, modifier = Modifier.matchParentSize())
+        WaveBlobs(active = playing, modifier = Modifier.matchParentSize().behindGlass(backdrop))
         // затемнение снизу, чтобы текст читался на ярких пятнах
         Box(Modifier.matchParentSize().background(
-            androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color(0x99000000)))
+            androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0x59000000), Color.Transparent, Color(0xAA000000)))
         ))
         Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(if (active) waveTitle else "Моя волна", style = MaterialTheme.typography.headlineMedium, color = white,
+            Text(if (active) waveTitle else "Моя волна", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = white,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 when {
                     count == 0 -> "Добавьте музыку, и волна подстроится под вас"
                     active && cur != null -> cur.title
-                    else -> "Музыка под ваше настроение"
+                    else -> when (mood) {
+                        WaveMood.Familiar -> "Больше любимых песен"
+                        WaveMood.Balanced -> "Любимые песни и новые открытия"
+                        WaveMood.Discover -> "Больше треков, которые вы ещё не слушали"
+                    }
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = white.copy(alpha = 0.85f),
@@ -82,7 +90,7 @@ fun WaveHero(vm: WaveViewModel, modifier: Modifier = Modifier) {
             Box(Modifier.padding(vertical = 14.dp).size(132.dp), contentAlignment = Alignment.Center) {
                 PulseRings(active = playing, modifier = Modifier.matchParentSize())
                 Box(
-                    Modifier.size(84.dp).clip(CircleShape).background(white),
+                    Modifier.size(88.dp).liquid(backdrop, CircleShape, onArtwork = true),
                     contentAlignment = Alignment.Center,
                 ) {
                     IconButton(
@@ -93,14 +101,14 @@ fun WaveHero(vm: WaveViewModel, modifier: Modifier = Modifier) {
                         Icon(
                             if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                             if (playing) "Пауза" else "Запустить волну",
-                            Modifier.size(44.dp), tint = Color.Black,
+                            Modifier.size(48.dp), tint = white,
                         )
                     }
                 }
             }
 
             if (active && cur != null) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth(0.82f).padding(bottom = 10.dp).liquid(backdrop, CircleShape, onArtwork = true), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                     IconButton({ vm.waveDislikeCurrent() }) { Icon(Icons.Filled.ThumbDown, "Не рекомендовать", tint = white) }
                     IconButton({ vm.toggleLike(cur.id) }) {
                         val isLiked = cur.id in liked
@@ -114,20 +122,17 @@ fun WaveHero(vm: WaveViewModel, modifier: Modifier = Modifier) {
                 }
             }
 
-            Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().liquid(backdrop, CircleShape, onArtwork = true).padding(4.dp)) {
                 WaveMood.entries.forEach { m ->
-                    FilterChip(
-                        selected = mood == m,
-                        onClick = { vm.setMood(m) },
-                        label = { Text(m.label) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = Color(0x33FFFFFF),
-                            labelColor = white,
-                            selectedContainerColor = white,
-                            selectedLabelColor = Color.Black,
-                        ),
-                        border = null,
-                    )
+                    val selected = mood == m
+                    val fill by animateColorAsState(if (selected) white else Color.Transparent, label = "mood")
+                    val ink by animateColorAsState(if (selected) Color(0xFF062019) else white, label = "label")
+                    Box(Modifier.weight(1f).height(44.dp).clip(CircleShape).background(fill)
+                        .selectable(selected = selected, role = Role.RadioButton) { vm.setMood(m) },
+                        contentAlignment = Alignment.Center) {
+                        Text(m.label, color = ink, maxLines = 1, style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+                    }
                 }
             }
             if (!online) {

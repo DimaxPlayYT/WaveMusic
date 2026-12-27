@@ -117,3 +117,79 @@ def test_mojibake():
     assert fix_mojibake("Beyoncé") == "Beyoncé"
     assert fix_mojibake("Mötley Crüe") == "Mötley Crüe"
     assert fix_mojibake("Михаил Круг") == "Михаил Круг"
+
+
+def test_account_catalog_and_lyrics(tmp_path):
+    music = tmp_path / "music"
+    wav = music / "Singer - Track.wav"
+    make_wav(wav)
+    wav.with_suffix(".lrc").write_text("[00:00.5]line", encoding="utf-8")
+    app = create_app({"music_dir": str(music), "data_dir": str(tmp_path / "data"), "invite_code": "hello"})
+    with TestClient(app) as c:
+        def register(name):
+            res = c.post("/api/auth/register", json=dict(username=name, password="sample1", invite_code="hello"))
+            return {"Authorization": "Bearer " + res.json()["token"]}
+        root, guest = register("owner"), register("guest")
+        for _ in range(100):
+            tracks = c.get("/api/tracks", headers=guest).json()["tracks"]
+            if tracks:
+                break
+            time.sleep(.03)
+        track = tracks[0]
+        tid, aid = track["id"], track["artist_id"]
+        assert c.get("/api/artists", headers=guest).json()["artists"][0]["id"] == aid
+        assert c.get(f"/api/tracks/{tid}/lyrics").status_code == 401
+        assert c.get(f"/api/tracks/{tid}/lyrics", headers=guest).json()["text"].endswith("line")
+        assert c.get("/api/admin/users", headers=guest).status_code == 403
+        assert c.get("/api/admin/stats", headers=root).json()["users"] == 2
+        assert c.delete("/api/admin/users/1", headers=root).status_code == 400
+        path = f"/api/admin/tracks/{tid}"
+        body = dict(title="Update", artist="Other", album="Sky")
+        assert c.put(path, headers=guest, json=body).status_code == 403
+        assert c.put(path, headers=root, json=body).status_code == 200
+        assert c.get("/api/search?q=update", headers=guest).json()["tracks"][0]["id"] == tid
+        assert wav.exists()
+        assert c.post("/api/auth/logout_all", headers=guest).status_code == 200
+        assert c.get("/api/me", headers=guest).status_code == 401
+
+
+def test_quality_fallback_and_cache(tmp_path, monkeypatch):
+    from wave_server import quality
+    original = tmp_path / "file.wav"
+    make_wav(original)
+    row = dict(size=100000, duration_ms=1000, id="abcd")
+    monkeypatch.setattr(quality.shutil, "which", lambda _: None)
+    assert quality.rendition(tmp_path, original, row, 128) == original
+    monkeypatch.setattr(quality.shutil, "which", lambda _: "ffmpeg")
+    def encode(cmd, **kwargs):
+        assert "128k" in cmd and str(original) in cmd
+        Path(cmd[-1]).write_bytes(b"sample-output")
+    monkeypatch.setattr(quality.subprocess, "run", encode)
+    result = quality.rendition(tmp_path, original, row, 128)
+    assert result != original and result.read_bytes() == b"sample-output"
+    assert quality.rendition(tmp_path, original, row, 128) == result
+    assert quality.rendition(tmp_path, original, row, 0) == original
+
+
+def test_upgrade_preserves_rows_and_can_repeat(tmp_path):
+    import sqlite3
+    from wave_server.db import connect, init_db
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as old:
+        old.execute("""CREATE TABLE tracks(id TEXT PRIMARY KEY, path TEXT UNIQUE, title TEXT,
+                     artist TEXT, album TEXT, genre TEXT, year INTEGER, duration_ms INTEGER,
+                     size INTEGER, mtime INTEGER, mime TEXT, search TEXT)""")
+        old.execute("INSERT INTO tracks(id,path,title,artist,search) VALUES('a','a.wav','Demo','Band','demo band')")
+    init_db(path)
+    db = connect(path)
+    db.execute("INSERT INTO users VALUES(1,'demo','test',1,0)")
+    db.execute("INSERT INTO likes VALUES(1,'a',1,1)")
+    db.execute("INSERT INTO history VALUES(1,1,'a',2,1234,0)")
+    db.commit()
+    db.close()
+    init_db(path)
+    db = connect(path)
+    assert db.execute("SELECT name FROM artists JOIN tracks ON tracks.artist_id=artists.id").fetchone()[0] == "Band"
+    assert db.execute("SELECT liked FROM likes WHERE track_id='a'").fetchone()[0] == 1
+    assert db.execute("SELECT listened_ms FROM history WHERE track_id='a'").fetchone()[0] == 1234
+    db.close()

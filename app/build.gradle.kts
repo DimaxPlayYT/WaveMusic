@@ -11,15 +11,26 @@ android {
 
     defaultConfig {
         applicationId = "com.wavemusic"
+        manifestPlaceholders["waveLabel"] = "Wave Music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.7.0"
+        versionCode = 8000 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
+        versionName = "0.8.0"
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+        }
+        debug {
+            applicationIdSuffix = ".preview"
+            manifestPlaceholders["waveLabel"] = "Wave Music Test"
+        }
+        create("parallel") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".parallel"
+            manifestPlaceholders["waveLabel"] = "Wave Music Plus"
+            matchingFallbacks += listOf("release")
         }
     }
     compileOptions {
@@ -31,6 +42,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime)

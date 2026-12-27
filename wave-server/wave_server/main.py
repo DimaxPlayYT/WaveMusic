@@ -14,6 +14,7 @@ from . import __version__
 from .auth import SESSION_TTL, LoginLimiter, hash_password, new_token, token_hash, verify_password
 from .db import connect, init_db
 from .scanner import Scanner, get_cover
+from .quality import rendition
 
 
 # ---------- модели ----------
@@ -104,7 +105,7 @@ def create_app(cfg: dict) -> FastAPI:
         return {
             "id": r["id"], "title": r["title"], "artist": r["artist"], "album": r["album"],
             "genre": r["genre"], "year": r["year"], "duration_ms": r["duration_ms"],
-            "size": r["size"], "updated_at": r["mtime"],
+            "size": r["size"], "updated_at": r["mtime"], "artist_id": r["artist_id"],
         }
 
     def make_session(conn, user_id: int, device: Optional[str]) -> str:
@@ -122,6 +123,7 @@ def create_app(cfg: dict) -> FastAPI:
 
     @app.post("/api/auth/register")
     def register(body: RegisterIn, request: Request, conn=Depends(get_conn)):
+        conn.execute("BEGIN IMMEDIATE")
         count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if count > 0 and not hmac.compare_digest(body.invite_code or "", cfg["invite_code"]):
             raise HTTPException(403, "Нужен верный код приглашения")
@@ -191,9 +193,20 @@ def create_app(cfg: dict) -> FastAPI:
             raise HTTPException(404, "Файл недоступен")
         return row, path
 
+    def admin(user=Depends(current_user)):
+        if not user["is_admin"]:
+            raise HTTPException(403, "Только администратор")
+        return user
+
+    from .catalog import register_catalog
+    from .accounts import register_accounts
+    register_catalog(app, get_conn, current_user, admin, _track_path, data_dir, music_dir)
+    register_accounts(app, get_conn, current_user, admin, cfg, scanner)
+
     @app.get("/api/tracks/{tid}/stream")
-    def stream(tid: str, request: Request, user=Depends(current_user), conn=Depends(get_conn)):
-        row, path = _track_path(conn, tid)
+    def stream(tid: str, request: Request, kbps: int = 0, user=Depends(current_user), conn=Depends(get_conn)):
+        row, original = _track_path(conn, tid)
+        path = rendition(data_dir, original, row, kbps)
         size = path.stat().st_size
         start, end, status = 0, size - 1, 200
         rng = request.headers.get("range")
@@ -226,7 +239,7 @@ def create_app(cfg: dict) -> FastAPI:
         headers = {"Accept-Ranges": "bytes", "Content-Length": str(length)}
         if status == 206:
             headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-        return StreamingResponse(gen(), status_code=status, media_type=row["mime"], headers=headers)
+        return StreamingResponse(gen(), status_code=status, media_type=("audio/mpeg" if path != original else row["mime"]), headers=headers)
 
     @app.get("/api/tracks/{tid}/cover")
     def cover(tid: str, user=Depends(current_user), conn=Depends(get_conn)):

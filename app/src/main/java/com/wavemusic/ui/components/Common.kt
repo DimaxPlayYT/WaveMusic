@@ -36,7 +36,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.wavemusic.data.model.Track
 import com.wavemusic.player.PlayerUiState
-import com.wavemusic.ui.theme.glass
+import com.wavemusic.ui.theme.*
+import androidx.compose.material.icons.filled.SkipNext
 
 @Composable
 fun EmptyState(title: String, hint: String, modifier: Modifier = Modifier) {
@@ -68,6 +69,7 @@ data class TrackMenu(
     val onRemove: () -> Unit,
     val onGoToArtist: (() -> Unit)? = null,
     val onRadio: (() -> Unit)? = null,
+    val admin: Boolean = false,
 )
 
 @Composable
@@ -122,6 +124,7 @@ fun TrackRow(
                     }
                     DropdownMenuItem(text = { Text("В плейлист") }, onClick = { open = false; menu.onAddToPlaylist() })
                     if (menu.isServer) {
+                        if (menu.admin) DropdownMenuItem(text = { Text("Изменить на сервере") }, onClick = { open = false; menu.onEdit() })
                         if (menu.downloaded) DropdownMenuItem(text = { Text("Удалить загрузку") }, onClick = { open = false; menu.onDeleteDownload() })
                         else DropdownMenuItem(text = { Text("Скачать на телефон") }, onClick = { open = false; menu.onDownload() })
                     } else {
@@ -135,17 +138,17 @@ fun TrackRow(
 }
 
 @Composable
-fun MiniPlayer(state: PlayerUiState, onToggle: () -> Unit, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+fun MiniPlayer(backdrop: Backdrop, onNext: () -> Unit, state: PlayerUiState, onToggle: () -> Unit, onOpen: () -> Unit, modifier: Modifier = Modifier) {
     val current = state.current
     Row(
-        modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
-            .glass(RoundedCornerShape(18.dp))
+        modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
+            .liquid(backdrop, RoundedCornerShape(26.dp))
             .clickable(enabled = current != null, onClick = onOpen)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        CoverImage(current?.cover, 40.dp, 6.dp)
+        CoverImage(current?.cover, 44.dp, 15.dp)
         Column(Modifier.weight(1f)) {
             Text(current?.title ?: "Ничего не играет", maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
@@ -154,6 +157,9 @@ fun MiniPlayer(state: PlayerUiState, onToggle: () -> Unit, onOpen: () -> Unit, m
                 style = MaterialTheme.typography.bodySmall,
                 color = if (state.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        IconButton(onClick = onNext, enabled = state.currentIndex < state.queue.lastIndex) {
+            Icon(Icons.Filled.SkipNext, "Дальше")
         }
         IconButton(onClick = onToggle, enabled = current != null) {
             Icon(if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (state.isPlaying) "Пауза" else "Воспроизвести")

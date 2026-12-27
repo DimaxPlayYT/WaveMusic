@@ -32,4 +32,5 @@ def load_config(path=None, interactive=False) -> dict:
         # код нужен, чтобы зарегистрировать второго и последующих пользователей
         cfg["invite_code"] = secrets.token_urlsafe(9)
     path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    cfg["_config_file"] = str(path)
     return cfg

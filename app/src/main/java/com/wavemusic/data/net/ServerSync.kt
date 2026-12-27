@@ -1,6 +1,7 @@
 package com.wavemusic.data.net
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.wavemusic.data.db.WaveDatabase
 import com.wavemusic.data.model.Artist
 import com.wavemusic.data.model.Favorite
@@ -119,11 +120,33 @@ class ServerSync(
     suspend fun syncAll(): Int = syncLock.withLock {
         flush()
         val n = syncLibrary()
-        syncArtists()
+        try { syncArtists() } catch (e: ApiException) { if (e.code != 404) throw e }
         syncLikes()
         syncPlaylists()
+        restoreListening()
         flush()
         n
+    }
+
+    // Не восстанавливаем историю поверх существующей или после осознанной очистки.
+    private val resumePrefs = ctx.getSharedPreferences("wave_history_resume", Context.MODE_PRIVATE)
+
+    fun markHistoryCleared() {
+        resumePrefs.edit().putBoolean("skip", true).apply()
+    }
+
+    private suspend fun restoreListening() = withContext(Dispatchers.IO) {
+        if (resumePrefs.getBoolean("skip", false)) return@withContext
+        if (db.historyDao().events(1).isNotEmpty()) return@withContext
+        val valid = db.trackDao().serverTrackIds().toHashSet()
+        if (valid.isEmpty()) return@withContext
+        val rows = client.recentHistory().filter { it.trackId in valid }
+            .distinctBy { it.trackId to it.playedAt }
+        if (rows.isNotEmpty()) db.withTransaction {
+            if (!resumePrefs.getBoolean("skip", false) && db.historyDao().events(1).isEmpty()) {
+                db.historyDao().insertAll(rows)
+            }
+        }
     }
 
     private suspend fun syncLibrary(): Int = withContext(Dispatchers.IO) {

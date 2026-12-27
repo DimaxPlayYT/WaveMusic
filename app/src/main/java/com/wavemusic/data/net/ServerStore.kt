@@ -12,7 +12,7 @@ data class ServerSession(val url: String, val token: String, val username: Strin
 
 /** Адрес сервера и токен входа. Токен хранится в зашифрованном хранилище Android (Keystore). */
 class ServerStore(context: Context) {
-    private val prefs: SharedPreferences = try {
+    private val prefs: SharedPreferences? = try {
         val key = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
         EncryptedSharedPreferences.create(
             context, "wave_server_secure", key,
@@ -20,35 +20,39 @@ class ServerStore(context: Context) {
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
         )
     } catch (e: Exception) {
-        context.getSharedPreferences("wave_server_plain", Context.MODE_PRIVATE)
+        // При сбое Keystore новая сессия останется только в памяти процесса.
+        null
     }
 
-    private val _session = MutableStateFlow(read())
+    private val _session = MutableStateFlow(runCatching { read() }.getOrNull())
     val session: StateFlow<ServerSession?> = _session.asStateFlow()
 
-    val url: String? get() = prefs.getString("url", null)
-    val token: String? get() = prefs.getString("token", null)
-    val lastUsername: String get() = prefs.getString("username", "") ?: ""
+    val url: String? get() = _session.value?.url ?: runCatching { prefs?.getString("url", null) }.getOrNull()
+    val token: String? get() = _session.value?.token
+    val lastUsername: String get() = _session.value?.username ?: runCatching { prefs?.getString("username", "") }.getOrNull().orEmpty()
 
     fun save(url: String, token: String, username: String, isAdmin: Boolean) {
-        prefs.edit().putString("url", url).putString("token", token).putString("username", username)
-            .putBoolean("admin", isAdmin).apply()
+        prefs?.let {
+            it.edit().putString("url", url).putString("token", token).putString("username", username)
+                .putBoolean("admin", isAdmin).apply()
+        }
         _session.value = ServerSession(url, token, username, isAdmin)
     }
 
     fun setAdmin(isAdmin: Boolean) {
         val cur = _session.value ?: return
-        prefs.edit().putBoolean("admin", isAdmin).apply()
+        prefs?.edit()?.putBoolean("admin", isAdmin)?.apply()
         _session.value = cur.copy(isAdmin = isAdmin)
     }
 
     /** Выход или истёкшая сессия: токен удаляется, адрес и имя остаются для удобства входа. */
     fun expire() {
-        prefs.edit().remove("token").apply()
+        prefs?.edit()?.remove("token")?.apply()
         _session.value = null
     }
 
     private fun read(): ServerSession? {
+        if (prefs == null) return null
         val u = prefs.getString("url", null)
         val t = prefs.getString("token", null)
         val n = prefs.getString("username", null)

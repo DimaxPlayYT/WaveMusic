@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.media3.common.Player
 import com.wavemusic.player.PlayerController
+import com.wavemusic.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -86,12 +87,14 @@ fun FullPlayerScreen(
     onDismiss: () -> Unit,
 ) {
     val state by player.state.collectAsState()
+    var showLyrics by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var pos by remember { mutableLongStateOf(0L) }
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
     var dragY by remember { mutableFloatStateOf(0f) }
     val white = Color.White
+    val backdrop = rememberBackdrop()
     val dim = white.copy(alpha = 0.65f)
 
     LaunchedEffect(state.isPlaying, state.currentIndex) {
@@ -112,8 +115,10 @@ fun FullPlayerScreen(
                 ) { _, d -> dragY = (dragY + d).coerceAtLeast(0f) }
             },
     ) {
-        if (waveActive) WaveBlobs(active = state.isPlaying, modifier = Modifier.fillMaxSize())
-        else AmbientBackdrop(state.current?.cover, Modifier.fillMaxSize())
+        Box(Modifier.fillMaxSize().behindGlass(backdrop)) {
+            if (waveActive) WaveBlobs(active = state.isPlaying, modifier = Modifier.fillMaxSize())
+            else AmbientBackdrop(state.current?.cover, Modifier.fillMaxSize())
+        }
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x66000000), Color(0xCC000000)))))
 
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 24.dp)) {
@@ -124,12 +129,19 @@ fun FullPlayerScreen(
                     color = white, style = MaterialTheme.typography.titleSmall,
                     textAlign = TextAlign.Center, modifier = Modifier.weight(1f),
                 )
-                IconButton({ showQueue = !showQueue }) {
+                androidx.compose.material3.TextButton(onClick = { showLyrics = !showLyrics; showQueue = false }) {
+                    Text(if (showLyrics) "Обложка" else "Текст", color = white)
+                }
+                IconButton({ showQueue = !showQueue; showLyrics = false }) {
                     Icon(if (showQueue) Icons.Filled.Close else Icons.Filled.QueueMusic, "Очередь", tint = white)
                 }
             }
 
-            if (showQueue) {
+            if (showLyrics && state.current != null) {
+                androidx.compose.runtime.key(state.current?.id) {
+                    LyricsPane(state.current!!.id, pos, player::seekTo, Modifier.fillMaxWidth().weight(1f))
+                }
+            } else if (showQueue) {
                 LazyColumn(Modifier.weight(1f).padding(top = 8.dp)) {
                     itemsIndexed(state.queue) { i, item ->
                         Row(Modifier.fillMaxWidth().clickable { player.jumpTo(i) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -183,7 +195,7 @@ fun FullPlayerScreen(
                 Text(formatTime(state.durationMs), style = MaterialTheme.typography.bodySmall, color = dim)
             }
 
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp).liquid(backdrop, CircleShape, onArtwork = true).padding(vertical = 5.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                 IconButton(player::toggleShuffle) {
                     Icon(Icons.Filled.Shuffle, "Перемешать", tint = if (state.shuffle) MaterialTheme.colorScheme.primary else dim)
                 }

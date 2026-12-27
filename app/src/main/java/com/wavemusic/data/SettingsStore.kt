@@ -19,6 +19,8 @@ data class AppSettings(
     val accentIndex: Int = 0,
     val displayName: String = "",
     val defaultMood: Int = 1,
+    val crossfade: Int = 0,
+    val streamRate: Int = 0,
     val searchHistory: List<String> = emptyList(),
     val eqEnabled: Boolean = false,
     val eqLevels: List<Int> = emptyList(),
@@ -33,6 +35,8 @@ class SettingsStore(private val context: Context) {
     private val kAccent = intPreferencesKey("accent")
     private val kName = stringPreferencesKey("display_name")
     private val kMood = intPreferencesKey("default_mood")
+    private val kFade = intPreferencesKey("crossfade_seconds")
+    private val kRate = intPreferencesKey("stream_kbps")
     private val kHistory = stringPreferencesKey("search_history")
     private val kEqOn = booleanPreferencesKey("eq_on")
     private val kEqLevels = stringPreferencesKey("eq_levels")
@@ -46,6 +50,8 @@ class SettingsStore(private val context: Context) {
             accentIndex = p[kAccent] ?: 0,
             displayName = p[kName] ?: "",
             defaultMood = p[kMood] ?: 1,
+            crossfade = (p[kFade] ?: 0).coerceIn(0, 8),
+            streamRate = (p[kRate] ?: 0).takeIf { it == 128 || it == 192 } ?: 0,
             searchHistory = (p[kHistory] ?: "").split('\n').filter { it.isNotBlank() },
             eqEnabled = p[kEqOn] ?: false,
             eqLevels = (p[kEqLevels] ?: "").split(',').mapNotNull { it.trim().toIntOrNull() },
@@ -58,6 +64,8 @@ class SettingsStore(private val context: Context) {
     suspend fun setAmoled(v: Boolean) { context.settingsDataStore.edit { it[kAmoled] = v } }
     suspend fun setAccent(i: Int) { context.settingsDataStore.edit { it[kAccent] = i } }
     suspend fun setName(n: String) { context.settingsDataStore.edit { it[kName] = n.trim() } }
+    suspend fun setFade(seconds: Int) { context.settingsDataStore.edit { it[kFade] = seconds } }
+    suspend fun setRate(kbps: Int) { context.settingsDataStore.edit { it[kRate] = kbps } }
     suspend fun setMood(i: Int) { context.settingsDataStore.edit { it[kMood] = i } }
     suspend fun setEq(enabled: Boolean, levels: List<Int>) {
         context.settingsDataStore.edit { it[kEqOn] = enabled; it[kEqLevels] = levels.joinToString(",") }

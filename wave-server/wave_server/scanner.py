@@ -124,7 +124,7 @@ class Scanner:
                 conn.execute(
                     """INSERT INTO tracks(id,path,title,artist,album,genre,year,duration_ms,size,mtime,mime,search)
                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
-                       ON CONFLICT(path) DO UPDATE SET title=excluded.title, artist=excluded.artist,
+                       ON CONFLICT(path) DO UPDATE SET title=excluded.title, artist=excluded.artist, artist_id=NULL,
                        album=excluded.album, genre=excluded.genre, year=excluded.year,
                        duration_ms=excluded.duration_ms, size=excluded.size, mtime=excluded.mtime,
                        mime=excluded.mime, search=excluded.search""",
@@ -143,6 +143,8 @@ class Scanner:
                 if rel not in seen:
                     conn.execute("DELETE FROM tracks WHERE path=?", (rel,))
                     self.status["removed"] += 1
+            from .catalog import link_artists
+            link_artists(conn)
             conn.commit()
             self.status["finished_at"] = int(time.time())
         except Exception as e:  # noqa: BLE001
