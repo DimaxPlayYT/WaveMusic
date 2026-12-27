@@ -73,7 +73,9 @@ jobs:
         with:
           gradle-version: 8.9
       - name: Unit tests and APK
-        run: gradle packageSigner :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease :app:assembleParallel --stacktrace
+        run: |
+          gradle -Dorg.gradle.jvmargs="-Xmx5g -Dfile.encoding=UTF-8" --max-workers=2 packageSigner :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --stacktrace
+          gradle -Dorg.gradle.jvmargs="-Xmx5g -Dfile.encoding=UTF-8" --max-workers=2 :app:assembleParallel --stacktrace
       - name: Print test results
         run: grep -h '<testsuite ' app/build/test-results/testDebugUnitTest/*.xml
       - name: Compare public certificates with the last APK
@@ -93,7 +95,7 @@ jobs:
           set -euo pipefail
           cp -R build/wave-sign build/wave-parallel
           rm -f build/wave-parallel/previous.txt
-          cp app/build/outputs/apk/parallel/app-parallel-unsigned.apk build/wave-parallel/app-release-unsigned.apk
+          cp app/build/outputs/apk/parallel/*.apk build/wave-parallel/app-release-unsigned.apk
           cp app/build/outputs/apk/release/app-release-unsigned.apk build/wave-sign/
           cd build/wave-sign
           export WAVE_TEST_PASS="$(openssl rand -hex 24)"
@@ -145,7 +147,7 @@ jobs:
           "$TOOLS/apksigner" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out WaveMusic-release.apk app/build/outputs/apk/release/app-release-unsigned.apk
           "$TOOLS/apksigner" verify --print-certs WaveMusic-release.apk | grep 'certificate SHA-256' > "$RUNNER_TEMP/current"
           cat "$RUNNER_TEMP/current" >> "$GITHUB_STEP_SUMMARY"
-          if test -f "$RUNNER_TEMP/previous" && ! cmp -s "$RUNNER_TEMP/previous" "$RUNNER_TEMP/current"; then
+          if test -f "$RUNNER_TEMP/previous" && ! diff -q <(awk '{print $NF}' "$RUNNER_TEMP/previous" | sort -u) <(awk '{print $NF}' "$RUNNER_TEMP/current" | sort -u) >/dev/null; then
             echo "::warning::Certificate differs from 0.7.0. Back up your data before switching."
           fi
       - uses: actions/upload-artifact@v4

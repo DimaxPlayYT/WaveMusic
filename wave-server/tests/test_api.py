@@ -169,3 +169,27 @@ def test_quality_fallback_and_cache(tmp_path, monkeypatch):
     assert result != original and result.read_bytes() == b"sample-output"
     assert quality.rendition(tmp_path, original, row, 128) == result
     assert quality.rendition(tmp_path, original, row, 0) == original
+
+
+def test_upgrade_preserves_rows_and_can_repeat(tmp_path):
+    import sqlite3
+    from wave_server.db import connect, init_db
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as old:
+        old.execute("""CREATE TABLE tracks(id TEXT PRIMARY KEY, path TEXT UNIQUE, title TEXT,
+                     artist TEXT, album TEXT, genre TEXT, year INTEGER, duration_ms INTEGER,
+                     size INTEGER, mtime INTEGER, mime TEXT, search TEXT)""")
+        old.execute("INSERT INTO tracks(id,path,title,artist,search) VALUES('a','a.wav','Demo','Band','demo band')")
+    init_db(path)
+    db = connect(path)
+    db.execute("INSERT INTO users VALUES(1,'demo','test',1,0)")
+    db.execute("INSERT INTO likes VALUES(1,'a',1,1)")
+    db.execute("INSERT INTO history VALUES(1,1,'a',2,1234,0)")
+    db.commit()
+    db.close()
+    init_db(path)
+    db = connect(path)
+    assert db.execute("SELECT name FROM artists JOIN tracks ON tracks.artist_id=artists.id").fetchone()[0] == "Band"
+    assert db.execute("SELECT liked FROM likes WHERE track_id='a'").fetchone()[0] == 1
+    assert db.execute("SELECT listened_ms FROM history WHERE track_id='a'").fetchone()[0] == 1234
+    db.close()

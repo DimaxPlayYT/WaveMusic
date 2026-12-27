@@ -55,7 +55,7 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         val http = DefaultHttpDataSource.Factory().setConnectTimeoutMs(15_000).setReadTimeoutMs(30_000)
         val upstream = DefaultDataSource.Factory(this, http)
-        val factory = ResolvingDataSource.Factory(upstream, ServerResolver(applicationContext, ServerStore(applicationContext)))
+        val factory = ResolvingDataSource.Factory(upstream, ServerResolver(applicationContext, (application as com.wavemusic.WaveApp).serverStore))
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
             .setAudioAttributes(
