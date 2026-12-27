@@ -30,6 +30,7 @@ class WaveApp : Application() {
     val serverClient: ServerClient by lazy { ServerClient(this, serverStore) }
     val sync: ServerSync by lazy { ServerSync(this, db, serverClient, serverStore) }
 
+    val earlySkips = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val player: PlayerController by lazy {
         PlayerController(this) { trackId, listenedMs, skipped ->
             appScope.launch {
@@ -38,6 +39,7 @@ class WaveApp : Application() {
                 runCatching {
                     db.historyDao().insert(ListeningHistory(trackId = trackId, playedAt = playedAt, listenedMs = listenedMs, skipped = skipped))
                 }
+                if (skipped && listenedMs < 15_000L) earlySkips.tryEmit(Unit)
                 // серверные треки: событие попадает в очередь отправки и уходит, когда есть связь
                 runCatching {
                     sync.enqueueHistory(trackId, playedAt, listenedMs, skipped)

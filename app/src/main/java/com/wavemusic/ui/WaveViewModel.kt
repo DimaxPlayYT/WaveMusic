@@ -209,28 +209,39 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     val shelves = MutableStateFlow<List<Shelf>>(emptyList())
     private val shelfBuilder = ShelfBuilder(recommender)
     val isOnline: StateFlow<Boolean> = waveApp.network.online
+    private val radioPrefs = app.getSharedPreferences("radio_mode", android.content.Context.MODE_PRIVATE)
     private var radioJob: Job? = null
     private var refillJob: Job? = null
 
     private fun stopWave() {
         waveActive.value = false
+        radioPrefs.edit().clear().apply()
         radioJob?.cancel()
         refillJob?.cancel()
     }
 
     init {
         viewModelScope.launch {
-            player.restore { ids ->
+            val restored = player.restore { ids ->
                 withContext(Dispatchers.IO) {
                     val byId = db.trackDao().getAll().associateBy { it.id }
                     ids.map { id -> byId[id]?.takeIf { isOnline.value || it.availableOffline } }
                 }
+            }
+            if (restored && radioPrefs.contains("name")) {
+                waveTitle.value = radioPrefs.getString("name", null) ?: "Моя волна"
+                val artists = radioPrefs.getStringSet("artists", null).orEmpty().toSet()
+                val songs = radioPrefs.getStringSet("songs", null).orEmpty().toSet()
+                waveSeed = if (artists.isEmpty() && songs.isEmpty()) null else Seed(artists, songs)
+                waveActive.value = true
+                maybeRefill(player.state.value)
             }
             while (true) {
                 delay(15_000)
                 if (player.state.value.isPlaying) player.checkpoint()
             }
         }
+        viewModelScope.launch { waveApp.earlySkips.collect { tune() } }
         // автопродолжение: когда в очереди волны остаётся мало треков, дополняем её
         viewModelScope.launch {
             player.state.collect { st -> if (waveActive.value) maybeRefill(st) }
@@ -278,7 +289,12 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
             val id = st.current?.id ?: return@launch
             val past = st.queue.take(st.currentIndex + 1).takeLast(30).map { it.id }
             val next = buildWave(12, setOf(id), past)
-            if (waveActive.value && player.state.value.current?.id == id) player.replaceUpcoming(next)
+            if (waveActive.value && player.state.value.current?.id == id) {
+                player.replaceUpcoming(next)
+            } else if (waveActive.value) {
+                refillJob = null
+                maybeRefill(player.state.value)
+            }
         }
     }
 
@@ -324,6 +340,8 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
                 importMessage.value = "Для волны нет подходящих композиций"
                 return@launch
             }
+            radioPrefs.edit().putString("name", title).putStringSet("artists", seed?.artists)
+                .putStringSet("songs", seed?.trackIds).apply()
             waveTitle.value = title
             waveActive.value = true
             player.playWave(batch)
@@ -374,7 +392,14 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
             db.favoriteDao().set(Favorite(cur.id, liked = false))
             sync.enqueueLike(cur.id, false)
             kickFlush()
-            if (player.state.value.current?.id == cur.id) player.removeFromQueue(player.state.value.currentIndex)
+            if (player.state.value.current?.id == cur.id) {
+                val live = player.state.value
+                player.removeFromQueue(live.currentIndex)
+                if (live.currentIndex == live.queue.lastIndex) {
+                    launchWave(waveSeed, waveTitle.value)
+                    return@launch
+                }
+            }
             tune()
         }
     }

@@ -68,6 +68,20 @@ class WaveTest {
         assertEquals(tracks[50], engine.recommend(tracks, tracks, stats, 1, seed = seed).first())
     }
 
+    @Test fun randomizedQueuesRespectFeedbackAndAvailability() {
+        val random = Random(721)
+        repeat(250) {
+            val catalog = tracks.shuffled(random).take(random.nextInt(101))
+            val allowed = catalog.filter { it.availableOffline }
+            val stats = catalog.associate { it.id to TrackStats(disliked = random.nextInt(5) == 0) }
+            val count = random.nextInt(30)
+            val queue = engine.recommend(allowed + allowed, catalog, stats, count, tail = tracks.take(6))
+            assertEquals(minOf(count, allowed.count { stats.getValue(it.id).disliked.not() }), queue.size)
+            assertTrue(queue.all { it.availableOffline && !stats.getValue(it.id).disliked })
+            assertEquals(queue.size, queue.distinctBy { it.id }.size)
+        }
+    }
+
     @Test fun captions() {
         val lines = com.wavemusic.player.Lyrics.parse("[offset:50]\n[00:02.3][00:01.25]one\n[01:00]two")
         assertEquals(listOf(1200L, 2250L, 59950L), lines.map { it.ms })

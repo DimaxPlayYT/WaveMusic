@@ -14,6 +14,29 @@ permissions:
   contents: read
 
 jobs:
+  update-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Install, launch and update on Android 14
+        run: bash ci/update-test.sh
+      - name: Emulator screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: WaveMusic-Android-check
+          path: smoke/*.png
+          if-no-files-found: ignore
   server:
     runs-on: ubuntu-latest
     steps:
@@ -51,6 +74,8 @@ jobs:
           gradle-version: 8.9
       - name: Unit tests and APK
         run: gradle packageSigner :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease :app:assembleParallel --stacktrace
+      - name: Print test results
+        run: grep -h '<testsuite ' app/build/test-results/testDebugUnitTest/*.xml
       - name: Compare public certificates with the last APK
         shell: bash
         run: |
