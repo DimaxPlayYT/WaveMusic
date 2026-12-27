@@ -200,6 +200,13 @@ class PlayerController(
         }
     }
 
+    fun replaceUpcoming(tracks: List<Track>) = withController { c ->
+        if (c.currentMediaItem != null) {
+            val from = c.currentMediaItemIndex + 1
+            c.replaceMediaItems(from, c.mediaItemCount, tracks.map { it.toMediaItem() })
+        }
+    }
+
     fun pause() = withController { it.pause() }
 
     fun clearError() = _state.update { it.copy(error = null, errorTrackId = null) }
