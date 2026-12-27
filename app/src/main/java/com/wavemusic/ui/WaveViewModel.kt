@@ -108,6 +108,9 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     val playlists: StateFlow<List<Playlist>> = db.playlistDao().observeAll().state(emptyList())
     val playlistCounts: StateFlow<Map<String, Int>> =
         db.playlistDao().observeCounts().map { l -> l.associate { it.playlistId to it.cnt } }.state(emptyMap())
+    val playlistCovers = db.playlistDao().observeArtwork().map { rows ->
+        rows.groupBy { it.playlistId }.mapValues { it.value.first().coverUri }
+    }.flowOn(Dispatchers.Default).state(emptyMap())
     val folders: StateFlow<Set<String>> = folderStore.folders.state(emptySet())
 
     val openPlaylistId = MutableStateFlow<String?>(null)

@@ -106,8 +106,13 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlist_tracks WHERE playlistId = :id ORDER BY position")
     suspend fun entries(id: String): List<PlaylistTrack>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    // REPLACE удаляет исходную запись и через CASCADE очищает состав плейлиста.
+    @androidx.room.Upsert
     suspend fun upsert(playlist: Playlist)
+
+    @Query("""SELECT p.playlistId, t.coverUri FROM playlist_tracks p
+        JOIN tracks t ON t.id = p.trackId WHERE t.coverUri IS NOT NULL ORDER BY p.position""")
+    fun observeArtwork(): Flow<List<PlaylistArt>>
 
     @Query("DELETE FROM playlists WHERE id = :id")
     suspend fun delete(id: String)
@@ -205,3 +210,5 @@ interface ArtistDao {
     @Query("DELETE FROM artists")
     suspend fun deleteAll()
 }
+
+data class PlaylistArt(val playlistId: String, val coverUri: String)

@@ -63,7 +63,7 @@ import com.wavemusic.ui.screens.HomeScreen
 import com.wavemusic.ui.screens.LibraryScreen
 import com.wavemusic.ui.screens.ProfileScreen
 import com.wavemusic.ui.screens.SearchScreen
-import com.wavemusic.ui.theme.glass
+import com.wavemusic.ui.theme.*
 
 private enum class Dest(val route: String, val label: String, val icon: ImageVector) {
     Home("home", "Главная", Icons.Filled.Home),
@@ -75,6 +75,7 @@ private enum class Dest(val route: String, val label: String, val icon: ImageVec
 @Composable
 fun WaveRoot(vm: WaveViewModel = viewModel()) {
     val nav = rememberNavController()
+    val backdrop = rememberBackdrop()
     val entry by nav.currentBackStackEntryAsState()
     val current = entry?.destination?.route
     val playerState by vm.player.state.collectAsState()
@@ -98,8 +99,8 @@ fun WaveRoot(vm: WaveViewModel = viewModel()) {
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
                 Column(Modifier.navigationBarsPadding()) {
-                    MiniPlayer(state = playerState, onToggle = vm.player::togglePlay, onOpen = { showPlayer = true })
-                    Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp).glass(RoundedCornerShape(28.dp))) {
+                    if (playerState.current != null) MiniPlayer(backdrop = backdrop, onNext = vm.player::next, state = playerState, onToggle = vm.player::togglePlay, onOpen = { showPlayer = true })
+                    Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp).liquid(backdrop, RoundedCornerShape(35.dp))) {
                         NavigationBar(containerColor = Color.Transparent, windowInsets = WindowInsets(0, 0, 0, 0)) {
                             Dest.entries.forEach { d ->
                                 NavigationBarItem(
@@ -108,7 +109,9 @@ fun WaveRoot(vm: WaveViewModel = viewModel()) {
                                     icon = { Icon(d.icon, d.label) },
                                     label = { Text(d.label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
                                     colors = NavigationBarItemDefaults.colors(
-                                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.23f),
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
                                     ),
                                 )
                             }
@@ -117,7 +120,10 @@ fun WaveRoot(vm: WaveViewModel = viewModel()) {
                 }
             },
         ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
+            val bottom = padding.calculateBottomPadding()
+            Box(Modifier.fillMaxSize().behindGlass(backdrop)
+                .background(MaterialTheme.colorScheme.background)
+                .padding(top = padding.calculateTopPadding(), bottom = if (current == Dest.Home.route) 0.dp else bottom)) {
                 // мягкое свечение сверху
                 Box(
                     Modifier.fillMaxWidth().height(260.dp).background(
@@ -125,7 +131,7 @@ fun WaveRoot(vm: WaveViewModel = viewModel()) {
                     )
                 )
                 NavHost(nav, startDestination = Dest.Home.route) {
-                    composable(Dest.Home.route) { HomeScreen(vm, onOpenServer = { goTo(Dest.Profile.route) }) }
+                    composable(Dest.Home.route) { HomeScreen(vm, bottom, onOpenServer = { goTo(Dest.Profile.route) }) }
                     composable(Dest.Search.route) { SearchScreen(vm) }
                     composable(Dest.Library.route) { LibraryScreen(vm) }
                     composable(Dest.Profile.route) { ProfileScreen(vm) }

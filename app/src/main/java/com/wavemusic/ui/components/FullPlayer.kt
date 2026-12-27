@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.media3.common.Player
 import com.wavemusic.player.PlayerController
+import com.wavemusic.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -92,6 +93,7 @@ fun FullPlayerScreen(
     var dragValue by remember { mutableFloatStateOf(0f) }
     var dragY by remember { mutableFloatStateOf(0f) }
     val white = Color.White
+    val backdrop = rememberBackdrop()
     val dim = white.copy(alpha = 0.65f)
 
     LaunchedEffect(state.isPlaying, state.currentIndex) {
@@ -112,8 +114,10 @@ fun FullPlayerScreen(
                 ) { _, d -> dragY = (dragY + d).coerceAtLeast(0f) }
             },
     ) {
-        if (waveActive) WaveBlobs(active = state.isPlaying, modifier = Modifier.fillMaxSize())
-        else AmbientBackdrop(state.current?.cover, Modifier.fillMaxSize())
+        Box(Modifier.fillMaxSize().behindGlass(backdrop)) {
+            if (waveActive) WaveBlobs(active = state.isPlaying, modifier = Modifier.fillMaxSize())
+            else AmbientBackdrop(state.current?.cover, Modifier.fillMaxSize())
+        }
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x66000000), Color(0xCC000000)))))
 
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 24.dp)) {
@@ -183,7 +187,7 @@ fun FullPlayerScreen(
                 Text(formatTime(state.durationMs), style = MaterialTheme.typography.bodySmall, color = dim)
             }
 
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp).liquid(backdrop, CircleShape, onArtwork = true).padding(vertical = 5.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                 IconButton(player::toggleShuffle) {
                     Icon(Icons.Filled.Shuffle, "Перемешать", tint = if (state.shuffle) MaterialTheme.colorScheme.primary else dim)
                 }

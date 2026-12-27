@@ -253,7 +253,7 @@ fun ProfileScreen(vm: WaveViewModel) {
                     FilterChip(selected = mood == m, onClick = { vm.setMood(m) }, label = { Text(m.label) })
                 }
             }
-            Hint("«Знакомое» — больше любимых исполнителей, «Новое» — чаще незнакомая музыка.")
+            Hint("Доля новых треков — примерно 10%, 25% или 50%. При смене режима текущая песня продолжит играть.")
             OutlinedButton({ confirmDislikes = true }) { Text("Сбросить «Не рекомендовать»") }
         }
 
