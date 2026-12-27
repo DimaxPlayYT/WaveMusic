@@ -7,3 +7,12 @@ captures/
 .externalNativeBuild/
 .cxx/
 *.apk
+
+*.jks
+*.keystore
+*.p12
+*.pfx
+**/config.json
+wave-server/data/
+wave-server/.venv/
+__pycache__/

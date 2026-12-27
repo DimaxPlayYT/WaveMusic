@@ -219,6 +219,18 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        viewModelScope.launch {
+            player.restore { ids ->
+                withContext(Dispatchers.IO) {
+                    val byId = db.trackDao().getAll().associateBy { it.id }
+                    ids.map { id -> byId[id]?.takeIf { isOnline.value || it.availableOffline } }
+                }
+            }
+            while (true) {
+                delay(15_000)
+                if (player.state.value.isPlaying) player.checkpoint()
+            }
+        }
         // автопродолжение: когда в очереди волны остаётся мало треков, дополняем её
         viewModelScope.launch {
             player.state.collect { st -> if (waveActive.value) maybeRefill(st) }
@@ -566,6 +578,8 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** Выход: серверные треки и скачанные файлы удаляются с телефона, данные на сервере остаются. */
     fun disconnect() {
+        stopWave()
+        player.forgetQueue()
         viewModelScope.launch {
             serverBusy.value = true
             runCatching { client.logout() }

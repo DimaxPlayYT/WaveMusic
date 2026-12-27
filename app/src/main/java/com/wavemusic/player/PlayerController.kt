@@ -48,7 +48,58 @@ class PlayerController(
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
+    private val snapshot = appContext.getSharedPreferences("playback_resume", Context.MODE_PRIVATE)
     private var controller: MediaController? = null
+    private var selectionMade = false
+    private var lastSavedQueue: List<QueueItem>? = null
+
+    fun checkpoint() {
+        val c = controller ?: return
+        val active = c.currentMediaItem ?: return
+        val idx = c.currentMediaItemIndex
+        if (cachedQueue.getOrNull(idx)?.id != active.mediaId) return
+        val edit = snapshot.edit().putInt("index", idx).putLong("position", c.currentPosition.coerceAtLeast(0))
+            .putBoolean("shuffle", c.shuffleModeEnabled).putInt("repeat", c.repeatMode)
+        if (lastSavedQueue !== cachedQueue) {
+            edit.putString("ids", org.json.JSONArray(cachedQueue.map { it.id }).toString())
+            lastSavedQueue = cachedQueue
+        }
+        edit.apply()
+    }
+
+    /** Только идентификаторы из локальной БД, без адресов, ключей и автозапуска. */
+    suspend fun restore(resolve: suspend (List<String>) -> List<Track?>): Boolean {
+        val raw = snapshot.getString("ids", null) ?: return false
+        val ids = runCatching {
+            val a = org.json.JSONArray(raw)
+            List(a.length().coerceAtMost(501)) { a.getString(it) }
+        }.getOrNull() ?: return false
+        val idx = snapshot.getInt("index", 0)
+        if (idx !in ids.indices || selectionMade) return false
+        val found = resolve(ids)
+        val restored = found.filterNotNull()
+        if (restored.isEmpty() || selectionMade || controller?.currentMediaItem != null) return false
+        val start = found.take(idx).count { it != null }.coerceAtMost(restored.lastIndex)
+        val position = if (found[idx] != null) snapshot.getLong("position", 0L) else 0L
+        val repeat = snapshot.getInt("repeat", 0).coerceIn(0, 2)
+        val shuffle = snapshot.getBoolean("shuffle", false)
+        withController { c ->
+            if (!selectionMade && c.mediaItemCount == 0) {
+                c.playWhenReady = false
+                c.setMediaItems(restored.map { it.toMediaItem() }, start, position)
+                c.shuffleModeEnabled = shuffle
+                c.repeatMode = repeat
+            }
+        }
+        return true
+    }
+
+    fun forgetQueue() {
+        selectionMade = true
+        lastSavedQueue = null
+        snapshot.edit().clear().apply()
+        withController { it.clearMediaItems() }
+    }
     private val pending = mutableListOf<(MediaController) -> Unit>()
     private var cachedQueue: List<QueueItem> = emptyList()
 
@@ -87,6 +138,8 @@ class PlayerController(
 
         override fun onEvents(player: Player, events: Player.Events) {
             refresh(player, rebuildQueue = events.contains(Player.EVENT_TIMELINE_CHANGED))
+            if (player.mediaItemCount > 0) checkpoint()
+            else if (events.contains(Player.EVENT_TIMELINE_CHANGED) && selectionMade) snapshot.edit().clear().apply()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -168,6 +221,7 @@ class PlayerController(
     /** Запустить очередь. Окно до 500 треков вокруг выбранного, чтобы не перегружать IPC. */
     fun play(tracks: List<Track>, startIndex: Int) {
         if (tracks.isEmpty()) return
+        selectionMade = true
         val from = (startIndex - 100).coerceAtLeast(0)
         val to = (from + 500).coerceAtMost(tracks.size)
         val window = tracks.subList(from, to)
@@ -181,6 +235,7 @@ class PlayerController(
     /** Очередь «Моей волны»: без перемешивания и повтора, чтобы порядок задавал алгоритм. */
     fun playWave(tracks: List<Track>) {
         if (tracks.isEmpty()) return
+        selectionMade = true
         withController { c ->
             c.shuffleModeEnabled = false
             c.repeatMode = Player.REPEAT_MODE_OFF
@@ -247,7 +302,12 @@ class PlayerController(
         c.play()
     }
 
-    fun removeFromQueue(index: Int) = withController { it.removeMediaItem(index) }
+    fun removeFromQueue(index: Int) = withController {
+        if (index in 0 until it.mediaItemCount) {
+            selectionMade = true
+            it.removeMediaItem(index)
+        }
+    }
 
     fun position(): Long = controller?.currentPosition ?: 0L
 }

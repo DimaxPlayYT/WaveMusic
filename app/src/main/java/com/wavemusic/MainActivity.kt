@@ -19,6 +19,11 @@ class MainActivity : ComponentActivity() {
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* без уведомления музыка всё равно играет */ }
 
+    override fun onStop() {
+        (application as WaveApp).player.checkpoint()
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

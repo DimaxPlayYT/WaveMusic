@@ -29,7 +29,7 @@ jobs:
         with:
           gradle-version: 8.9
       - name: Unit tests and APK
-        run: gradle :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --stacktrace
+        run: gradle packageSigner :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --stacktrace
       - name: Compare public certificates with the last APK
         shell: bash
         run: |
@@ -38,8 +38,26 @@ jobs:
           echo "TOOLS=$tools" >> "$GITHUB_ENV"
           if test -f artifacts/WaveMusic-v0.7.0-debug.apk; then
             "$tools/apksigner" verify --print-certs artifacts/WaveMusic-v0.7.0-debug.apk | grep 'certificate SHA-256' > "$RUNNER_TEMP/previous"
-            cat "$RUNNER_TEMP/previous" >> "$GITHUB_STEP_SUMMARY"
+            tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/previous"
+            cp "$RUNNER_TEMP/previous" build/wave-sign/previous.txt
           fi
+      - name: Smoke test the local signing kit with a disposable CI key
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp app/build/outputs/apk/release/app-release-unsigned.apk build/wave-sign/
+          cd build/wave-sign
+          export WAVE_TEST_PASS="$(openssl rand -hex 24)"
+          key="$RUNNER_TEMP/test.p12"
+          trap 'rm -f "$key" WaveMusic-release.apk' EXIT
+          keytool -genkeypair -alias wave -keystore "$key" -storetype PKCS12 -storepass:env WAVE_TEST_PASS -keyalg RSA -keysize 2048 -validity 2 -dname "CN=CI test"
+          java -cp "lib/*" WaveSign.java "$key"
+          "$TOOLS/apksigner" verify WaveMusic-release.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WaveMusic-Windows
+          path: build/wave-sign/
+          if-no-files-found: error
       - name: Test APK
         uses: actions/upload-artifact@v4
         with:
