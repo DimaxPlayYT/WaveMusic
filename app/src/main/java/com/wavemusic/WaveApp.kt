@@ -6,6 +6,7 @@ import com.wavemusic.data.SettingsStore
 import com.wavemusic.data.db.WaveDatabase
 import com.wavemusic.data.model.ListeningHistory
 import com.wavemusic.data.model.MusicSource
+import com.wavemusic.data.net.Downloads
 import com.wavemusic.data.net.NetworkMonitor
 import com.wavemusic.data.net.ServerClient
 import com.wavemusic.data.net.ServerStore
@@ -48,6 +49,13 @@ class WaveApp : Application() {
     override fun onCreate() {
         super.onCreate()
         CoverCache.remote = { id -> serverClient.coverFile(id) }
+        CoverCache.remoteArtist = { key ->
+            val parts = key.split(':')
+            val id = parts.getOrNull(0)?.toIntOrNull()
+            val version = parts.getOrNull(1)?.toLongOrNull()
+            if (id == null || version == null) null else serverClient.artistImageFile(id, version)
+        }
+        Downloads.createChannel(this)
         appScope.launch {
             settings.flow.collect { AudioFx.desired.value = EqConfig(it.eqEnabled, it.eqLevels) }
         }

@@ -63,7 +63,7 @@ import com.wavemusic.ui.components.ConfirmDialog
 import com.wavemusic.ui.theme.AccentPresets
 import com.wavemusic.ui.theme.glass
 
-private const val APP_VERSION = "0.6.0"
+private const val APP_VERSION = "0.7.0"
 
 private fun formatDuration(ms: Long): String {
     val min = ms / 60_000
@@ -242,6 +242,8 @@ fun ProfileScreen(vm: WaveViewModel) {
                 OutlinedButton({ vm.showSleepDialog.value = true }) { Text("Настроить") }
             }
         }
+
+        DownloadsSection(vm)
 
         // ---------- рекомендации ----------
         Section("Рекомендации") {
@@ -465,5 +467,40 @@ private fun AdminSection(vm: WaveViewModel) {
     if (confirmInvite) {
         ConfirmDialog("Обновить код приглашения?", "Старый код перестанет работать. Уже созданные аккаунты не затрагиваются.", "Обновить",
             onConfirm = { vm.adminRotateInvite(); confirmInvite = false }, onDismiss = { confirmInvite = false })
+    }
+}
+
+@Composable
+private fun DownloadsSection(vm: WaveViewModel) {
+    val settings by vm.settings.collectAsState()
+    val info by vm.downloads.collectAsState()
+    val progress by vm.downloadProgress.collectAsState()
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    val done = info.filter { it.status == "DONE" }
+    val bytes = done.sumOf { it.sizeBytes ?: 0L }
+
+    Section("Загрузки и офлайн") {
+        Text("Скачано: ${done.size} · %.1f МБ".format(bytes / 1_048_576.0))
+        if (progress.isNotEmpty()) Hint("В очереди и в процессе: ${progress.size}")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Только по Wi‑Fi")
+                Hint("Не тратить мобильный интернет на загрузки")
+            }
+            Switch(checked = settings.wifiOnlyDownloads, onCheckedChange = { vm.setWifiOnly(it) })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Скачивать понравившееся")
+                Hint("Треки с ♥ сохраняются на телефон автоматически")
+            }
+            Switch(checked = settings.autoDownloadLikes, onCheckedChange = { vm.setAutoDownloadLikes(it) })
+        }
+        Hint("Скачанные треки играют без интернета. Загрузки продолжаются, даже если закрыть приложение.")
+        if (done.isNotEmpty()) OutlinedButton({ confirm = true }) { Text("Удалить все загрузки") }
+    }
+    if (confirm) {
+        ConfirmDialog("Удалить все загрузки?", "Скачанные треки будут удалены с телефона. На сервере они останутся.", "Удалить",
+            onConfirm = { vm.deleteAllDownloads(); confirm = false }, onDismiss = { confirm = false })
     }
 }

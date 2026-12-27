@@ -7,12 +7,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
@@ -37,10 +40,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.wavemusic.data.model.Artist
 import com.wavemusic.data.model.Track
 import com.wavemusic.ui.UiDialog
 import com.wavemusic.ui.WaveViewModel
+import com.wavemusic.ui.components.ArtistAvatar
 import com.wavemusic.ui.components.ConfirmDialog
+import com.wavemusic.ui.components.buildArtistItems
 import com.wavemusic.ui.components.CoverImage
 import com.wavemusic.ui.components.EmptyState
 
@@ -71,6 +77,8 @@ fun LibraryScreen(vm: WaveViewModel) {
     val plTracks by vm.playlistTracks.collectAsState()
     val downloaded by vm.downloadedTracks.collectAsState()
     val downloadInfo by vm.downloads.collectAsState()
+    val serverArtists by vm.artists.collectAsState()
+    val dlIds by vm.downloadedIds.collectAsState()
     val progress by vm.downloadProgress.collectAsState()
 
     var tab by remember { mutableStateOf(LibTab.All) }
@@ -139,7 +147,13 @@ fun LibraryScreen(vm: WaveViewModel) {
                     LibTab.All -> if (tracks.isEmpty())
                         EmptyState("Библиотека пуста", "Нажмите «Добавить музыку» или «Добавить папку».") else TrackList(vm, tracks)
                     LibTab.Liked -> if (liked.isEmpty())
-                        EmptyState("Избранное пусто", "Нажмите ♥ в плеере или «⋮» → «В избранное».") else TrackList(vm, liked)
+                        EmptyState("Избранное пусто", "Нажмите ♥ в плеере или «⋮» → «В избранное».")
+                    else {
+                        if (liked.any { it.sourceId == "server" && it.id !in dlIds }) {
+                            TextButton({ vm.download(liked) }, Modifier.padding(horizontal = 8.dp)) { Text("Скачать всё избранное") }
+                        }
+                        TrackList(vm, liked)
+                    }
                     LibTab.Recent -> {
                         if (recent.isNotEmpty()) TextButton({ vm.clearHistory() }, Modifier.padding(horizontal = 8.dp)) { Text("Очистить историю") }
                         if (recent.isEmpty()) EmptyState("История пуста", "Здесь появятся прослушанные композиции.") else TrackList(vm, recent)
@@ -149,9 +163,19 @@ fun LibraryScreen(vm: WaveViewModel) {
                     LibTab.New -> if (tracks.isEmpty())
                         EmptyState("Библиотека пуста", "Добавьте музыку.") else TrackList(vm, tracks.take(50))
                     LibTab.Downloads -> {
+                        val totalBytes = downloadInfo.filter { it.status == "DONE" }.sumOf { it.sizeBytes ?: 0L }
+                        if (downloaded.isNotEmpty() || progress.isNotEmpty()) {
+                            Text("Скачано: ${downloaded.size} · %.1f МБ".format(totalBytes / 1_048_576.0),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp))
+                            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+                                if (progress.isNotEmpty()) TextButton({ vm.cancelDownloads() }) { Text("Отменить загрузки") }
+                                if (downloaded.isNotEmpty()) TextButton({ vm.deleteAllDownloads() }) { Text("Удалить все загрузки") }
+                            }
+                        }
                         progress.forEach { (id, p) ->
                             val title = tracks.find { it.id == id }?.title ?: "Загрузка"
-                            Text("$title — $p%", style = MaterialTheme.typography.bodySmall,
+                            Text(if (p == 0) "$title — в очереди" else "$title — $p%", style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                         }
@@ -175,7 +199,7 @@ fun LibraryScreen(vm: WaveViewModel) {
                             }
                         }
                     }
-                    LibTab.Artists -> GroupList(tracks.groupBy { it.artistName ?: UNKNOWN_ARTIST }) { detail = Detail.Artist(it) }
+                    LibTab.Artists -> ArtistGrid(vm, tracks, serverArtists)
                     LibTab.Albums -> GroupList(tracks.groupBy { it.albumTitle ?: NO_ALBUM }) { detail = Detail.Album(it) }
                 }
             }
@@ -231,6 +255,20 @@ private fun GroupRow(title: String, subtitle: String, cover: String?, onClick: (
         Column {
             Text(title, maxLines = 1, style = MaterialTheme.typography.bodyLarge)
             Text(subtitle, maxLines = 1, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun ArtistGrid(vm: WaveViewModel, tracks: List<Track>, artists: List<Artist>) {
+    val artistItems = remember(tracks, artists) { buildArtistItems(tracks, artists) }
+    if (artistItems.isEmpty()) {
+        EmptyState("Исполнителей пока нет", "Они появятся, когда в библиотеке будут треки с тегом «исполнитель».")
+        return
+    }
+    LazyVerticalGrid(columns = GridCells.Fixed(3), contentPadding = PaddingValues(8.dp)) {
+        items(artistItems, key = { it.key.id ?: "local:" + it.key.name }) { a ->
+            ArtistAvatar(a.key.name, a.imageUri, "${a.trackCount} тр.", 84.dp, onClick = { vm.openArtist.value = a.key })
         }
     }
 }

@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -27,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,6 +66,8 @@ data class TrackMenu(
     val onDeleteDownload: () -> Unit,
     val onEdit: () -> Unit,
     val onRemove: () -> Unit,
+    val onGoToArtist: (() -> Unit)? = null,
+    val onRadio: (() -> Unit)? = null,
 )
 
 @Composable
@@ -72,9 +77,11 @@ fun TrackRow(
     onClick: (() -> Unit)? = null,
     menu: TrackMenu? = null,
     trailing: @Composable (() -> Unit)? = null,
+    available: Boolean = true,
+    downloaded: Boolean = false,
 ) {
     Row(
-        modifier.fillMaxWidth()
+        modifier.fillMaxWidth().alpha(if (available) 1f else 0.4f)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(start = 16.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -91,6 +98,9 @@ fun TrackRow(
             )
         }
         trailing?.invoke()
+        if (downloaded) {
+            Icon(Icons.Filled.DownloadDone, "Скачано", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+        }
         if (menu != null) {
             var open by remember { mutableStateOf(false) }
             Box {
@@ -104,6 +114,12 @@ fun TrackRow(
                         text = { Text(if (menu.disliked) "Вернуть в рекомендации" else "Не рекомендовать") },
                         onClick = { open = false; menu.onToggleDislike() },
                     )
+                    menu.onGoToArtist?.let { go ->
+                        DropdownMenuItem(text = { Text("К исполнителю") }, onClick = { open = false; go() })
+                    }
+                    menu.onRadio?.let { radio ->
+                        DropdownMenuItem(text = { Text("Запустить радио") }, onClick = { open = false; radio() })
+                    }
                     DropdownMenuItem(text = { Text("В плейлист") }, onClick = { open = false; menu.onAddToPlaylist() })
                     if (menu.isServer) {
                         if (menu.downloaded) DropdownMenuItem(text = { Text("Удалить загрузку") }, onClick = { open = false; menu.onDeleteDownload() })

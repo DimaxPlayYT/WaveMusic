@@ -11,6 +11,7 @@ import com.wavemusic.WaveApp
 import com.wavemusic.data.AppSettings
 import com.wavemusic.data.FolderStore
 import com.wavemusic.data.ThemeMode
+import com.wavemusic.data.model.Artist
 import com.wavemusic.data.model.Download
 import com.wavemusic.data.model.Favorite
 import com.wavemusic.data.model.Playlist
@@ -19,8 +20,17 @@ import com.wavemusic.data.model.Track
 import com.wavemusic.data.net.AdminStats
 import com.wavemusic.data.net.AdminUser
 import com.wavemusic.data.net.ApiException
+import com.wavemusic.data.net.DownloadStatus
+import com.wavemusic.data.net.Downloads
 import com.wavemusic.localmusic.LocalImporter
+import com.wavemusic.recommendations.AggStat
+import com.wavemusic.recommendations.PlayEvent
+import com.wavemusic.recommendations.Seed
+import com.wavemusic.recommendations.Shelf
+import com.wavemusic.recommendations.ShelfBuilder
+import com.wavemusic.recommendations.StatsBuilder
 import com.wavemusic.recommendations.TrackStats
+import com.wavemusic.recommendations.hourBucket
 import com.wavemusic.recommendations.WaveRecommender
 import com.wavemusic.player.AudioFx
 import com.wavemusic.player.EqConfig
@@ -39,6 +49,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -47,6 +58,9 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+
+/** Какого исполнителя открыть: id — у исполнителей сервера (карточка), null — у локальных (по имени). */
+data class ArtistKey(val id: String?, val name: String)
 
 data class ProfileStats(
     val topArtists: List<Pair<String, Long>>,
@@ -149,7 +163,12 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     val downloadedTracks: StateFlow<List<Track>> = db.downloadDao().observeDoneTracks().state(emptyList())
     val downloadedIds: StateFlow<Set<String>> =
         db.downloadDao().observeAll().map { l -> l.filter { it.status == "DONE" }.map { it.trackId }.toSet() }.state(emptySet())
-    val downloadProgress = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val downloadProgress: StateFlow<Map<String, Int>> = DownloadStatus.progress
+
+    // ---------- исполнители ----------
+    val artists: StateFlow<List<Artist>> = db.artistDao().observeAll().state(emptyList())
+    val openArtist = MutableStateFlow<ArtistKey?>(null)
+    val artistMessage = MutableStateFlow<String?>(null)
 
     val query = MutableStateFlow("")
     val searchResults: StateFlow<List<Track>> = query.flatMapLatest { q ->
@@ -162,13 +181,25 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     // ---------- воспроизведение ----------
     fun play(list: List<Track>, index: Int) {
         waveActive.value = false
-        player.play(list, index)
+        if (isOnline.value) { player.play(list, index); return }
+        // без интернета в очередь попадают только локальные и скачанные треки
+        val tapped = list.getOrNull(index) ?: return
+        if (!tapped.availableOffline) {
+            importMessage.value = "Нет интернета — этот трек не скачан"
+            return
+        }
+        val playable = list.filter { it.availableOffline }
+        player.play(playable, playable.indexOfFirst { it.id == tapped.id })
     }
 
     // ---------- Моя волна ----------
     private val recommender = WaveRecommender()
     val waveActive = MutableStateFlow(false)
     val waveMood = MutableStateFlow(WaveMood.Balanced)
+    val waveTitle = MutableStateFlow("Моя волна")
+    @Volatile private var waveSeed: Seed? = null
+    val shelves = MutableStateFlow<List<Shelf>>(emptyList())
+    private val shelfBuilder = ShelfBuilder(recommender)
     val isOnline: StateFlow<Boolean> = waveApp.network.online
     private var refilling = false
 
@@ -176,6 +207,15 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
         // автопродолжение: когда в очереди волны остаётся мало треков, дополняем её
         viewModelScope.launch {
             player.state.collect { st -> if (waveActive.value) maybeRefill(st) }
+        }
+    }
+
+    init {
+        // подборки пересобираются, когда меняется библиотека или появляется/пропадает интернет
+        viewModelScope.launch {
+            combine(tracksCount, isOnline) { n, online -> n to online }.collectLatest { (n, _) ->
+                if (n > 0) { delay(1500); refreshShelves() }
+            }
         }
     }
 
@@ -205,39 +245,79 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun loadStats(): Map<String, TrackStats> = withContext(Dispatchers.IO) {
-        val map = HashMap<String, TrackStats>()
-        for (h in db.historyDao().stats()) {
-            map[h.trackId] = TrackStats(plays = h.plays, skips = h.skips, listenedMs = h.listened, lastPlayed = h.lastPlayed)
-        }
-        for (f in db.favoriteDao().all()) {
-            val cur = map[f.trackId] ?: TrackStats()
-            map[f.trackId] = cur.copy(liked = f.liked, disliked = !f.liked)
-        }
-        for (m in db.playlistDao().membership()) {
-            val cur = map[m.trackId] ?: TrackStats()
-            map[m.trackId] = cur.copy(playlists = m.c)
-        }
-        map
+    private class Signals(val stats: Map<String, TrackStats>, val neighbors: Map<String, Map<String, Int>>)
+
+    /** История, оценки и плейлисты → сигналы для рекомендаций (с затуханием, временем суток и «соседями»). */
+    private suspend fun loadSignals(all: List<Track>): Signals = withContext(Dispatchers.IO) {
+        val agg = db.historyDao().stats().map { AggStat(it.trackId, it.plays, it.skips, it.listened, it.lastPlayed) }
+        val events = db.historyDao().events(5000).map { PlayEvent(it.trackId, it.playedAt, it.listenedMs, it.skipped) }
+        val favs = db.favoriteDao().all().associate { it.trackId to it.liked }
+        val playlistCounts = db.playlistDao().membership().associate { it.trackId to it.c }
+        val (stats, neighbors) = StatsBuilder.build(all, agg, events, favs, playlistCounts)
+        Signals(stats, neighbors)
     }
 
     /** Без интернета в кандидаты попадают только локальные и скачанные композиции; вкус считается по всей истории. */
     private suspend fun buildWave(count: Int, exclude: Set<String>): List<Track> = withContext(Dispatchers.IO) {
         val all = db.trackDao().getAll()
         val candidates = if (isOnline.value) all else all.filter { it.availableOffline }
-        recommender.recommend(candidates, all, loadStats(), count, exclude, waveMood.value.exploreRatio)
+        val sig = loadSignals(all)
+        val now = System.currentTimeMillis()
+        recommender.recommend(
+            candidates, all, sig.stats, count, exclude, waveMood.value.exploreRatio, now,
+            sig.neighbors, hourBucket(now), waveSeed,
+        )
     }
 
-    fun startWave() {
+    private fun launchWave(seed: Seed?, title: String, first: Track? = null) {
         viewModelScope.launch {
-            val batch = buildWave(30, emptySet())
+            waveSeed = seed
+            var batch = buildWave(30, first?.let { setOf(it.id) } ?: emptySet())
+            if (first != null) batch = listOf(first) + batch
             if (batch.isEmpty()) {
                 importMessage.value = "Для волны нет подходящих композиций"
                 return@launch
             }
+            waveTitle.value = title
             waveActive.value = true
             player.playWave(batch)
         }
+    }
+
+    fun startWave() = launchWave(null, "Моя волна")
+
+    /** «Радио исполнителя»: волна, в которой играют его треки и похожая музыка. */
+    fun startArtistRadio(name: String) = launchWave(Seed(artists = setOf(name.trim().lowercase())), "Радио: $name")
+
+    /** «Радио трека»: начинается с выбранного трека. */
+    fun startTrackRadio(t: Track) = launchWave(
+        Seed(artists = setOfNotNull(t.artistName?.trim()?.lowercase()), trackIds = setOf(t.id)), "Радио: ${t.title}", first = t,
+    )
+
+    // ---------- подборки главного экрана ----------
+    fun refreshShelves() {
+        viewModelScope.launch { shelves.value = withContext(Dispatchers.Default) { buildShelves() } }
+    }
+
+    private suspend fun buildShelves(): List<Shelf> {
+        val all = db.trackDao().getAll()
+        if (all.isEmpty()) return emptyList()
+        val online = isOnline.value
+        val playable = all.filter { online || it.availableOffline }
+        val sig = loadSignals(all)
+        val now = System.currentTimeMillis()
+        val artistMs = HashMap<String, Long>()
+        for (t in all) {
+            val a = t.artistName ?: continue
+            artistMs.merge(a, sig.stats[t.id]?.listenedMs ?: 0L) { x, y -> x + y }
+        }
+        val topArtists = artistMs.entries.filter { it.value > 0 }.sortedByDescending { it.value }.map { it.key }
+        val recent = db.historyDao().observeRecentTracks().first().filter { online || it.availableOffline }
+        val downloaded = db.downloadDao().observeDoneTracks().first()
+        return shelfBuilder.build(
+            playable, all, sig.stats, sig.neighbors, topArtists, recent, downloaded,
+            waveMood.value.exploreRatio, hourBucket(now), now,
+        )
     }
 
     /** «Не рекомендовать»: трек больше не попадёт в волну; если он играет — сразу следующий. */
@@ -305,6 +385,7 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
             } else {
                 db.favoriteDao().set(Favorite(trackId))
                 sync.enqueueLike(trackId, true)
+                if (settings.value.autoDownloadLikes) db.trackDao().getById(trackId)?.let { download(listOf(it)) }
             }
             kickFlush()
         }
@@ -407,6 +488,7 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private suspend fun runSync(): String = try {
         val n = sync.syncAll()
+        autoDownloadLiked()
         "Готово. Треков на сервере: $n"
     } catch (e: ApiException) {
         if (e.code == 401) { serverStore.expire(); "Сессия истекла, войдите снова" } else friendly(e)
@@ -464,31 +546,41 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
 
     // ---------- загрузки ----------
     fun download(list: List<Track>) {
-        val todo = list.filter { it.sourceId == "server" && it.id !in downloadedIds.value && it.id !in downloadProgress.value }
-        if (todo.isEmpty()) return
-        todo.forEach { t -> downloadProgress.update { it + (t.id to 0) } }
-        waveApp.appScope.launch {
-            for (t in todo) {
-                val sid = t.id.removePrefix("srv:")
-                val dest = File(app.filesDir, "downloads/$sid.bin")
-                try {
-                    client.download(sid, dest) { p -> downloadProgress.update { it + (t.id to p) } }
-                    db.downloadDao().upsert(Download(t.id, dest.absolutePath, dest.length(), "DONE"))
-                    db.trackDao().setOffline(t.id, true)
-                } catch (e: Exception) {
-                    importMessage.value = "Не удалось скачать «${t.title}»: ${friendly(e)}"
-                } finally {
-                    downloadProgress.update { it - t.id }
-                }
-            }
+        val todo = list.filter {
+            it.sourceId == "server" && it.id !in downloadedIds.value && it.id !in DownloadStatus.progress.value
         }
+        if (todo.isEmpty()) return
+        val wifiOnly = settings.value.wifiOnlyDownloads
+        Downloads.enqueue(app, todo, wifiOnly)
+        importMessage.value = "В загрузки добавлено: ${todo.size}" + if (wifiOnly) ". Скачивание начнётся по Wi‑Fi" else ""
+    }
+
+    /** Если включено «Скачивать лайки», докачивает понравившиеся серверные треки (до 300). */
+    private suspend fun autoDownloadLiked() {
+        if (!settings.value.autoDownloadLikes) return
+        val liked = db.favoriteDao().observeLikedTracks().first().filter { it.sourceId == "server" }.take(300)
+        download(liked)
     }
 
     fun deleteDownload(trackId: String) {
+        Downloads.cancel(app, trackId)
         viewModelScope.launch(Dispatchers.IO) {
             File(app.filesDir, "downloads/${trackId.removePrefix("srv:")}.bin").delete()
             db.downloadDao().delete(trackId)
             db.trackDao().setOffline(trackId, false)
+        }
+    }
+
+    fun cancelDownloads() = Downloads.cancelAll(app)
+
+    fun deleteAllDownloads() {
+        Downloads.cancelAll(app)
+        viewModelScope.launch(Dispatchers.IO) {
+            for (id in downloadedIds.value) {
+                File(app.filesDir, "downloads/${id.removePrefix("srv:")}.bin").delete()
+                db.downloadDao().delete(id)
+                db.trackDao().setOffline(id, false)
+            }
         }
     }
 
@@ -497,6 +589,8 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     fun setAmoled(v: Boolean) { viewModelScope.launch { settingsStore.setAmoled(v) } }
     fun setAccent(i: Int) { viewModelScope.launch { settingsStore.setAccent(i) } }
     fun setDisplayName(n: String) { viewModelScope.launch { settingsStore.setName(n) } }
+    fun setWifiOnly(v: Boolean) { viewModelScope.launch { settingsStore.setWifiOnly(v) } }
+    fun setAutoDownloadLikes(v: Boolean) { viewModelScope.launch { settingsStore.setAutoDownloadLikes(v) } }
     fun setMood(m: WaveMood) {
         waveMood.value = m
         viewModelScope.launch { settingsStore.setMood(m.ordinal) }
@@ -572,6 +666,7 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     private suspend fun syncSilently() {
         try {
             sync.syncAll()
+            autoDownloadLiked()
             serverStore.setAdmin(client.isAdmin())
         } catch (e: ApiException) {
             if (e.code == 401) serverStore.expire()
@@ -641,4 +736,53 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     fun adminSetAdmin(id: Int, isAdmin: Boolean) = adminAction(if (isAdmin) "Назначен администратором" else "Права администратора сняты") { client.adminSetAdmin(id, isAdmin) }
     fun adminRotateInvite() = adminAction("Код приглашения обновлён") { client.adminRotateInvite() }
     fun adminRescan() = adminAction("Сканирование запущено") { client.startScan(); Unit }
+
+    // ---------- карточки исполнителей (редактирует администратор) ----------
+    private fun serverArtistId(id: String?): Int? = id?.removePrefix("srvA:")?.toIntOrNull()
+
+    private fun artistAction(okMessage: String, block: suspend () -> Unit) {
+        viewModelScope.launch {
+            artistMessage.value = "Сохранение…"
+            artistMessage.value = try {
+                block()
+                sync.syncAll() // подтягиваем изменённые карточки и названия на телефон
+                okMessage
+            } catch (e: Exception) {
+                friendly(e)
+            }
+        }
+    }
+
+    fun adminSaveArtist(key: ArtistKey, name: String, bio: String) {
+        val sid = serverArtistId(key.id) ?: return
+        artistAction("Сохранено") {
+            client.updateArtist(sid, name.trim().ifBlank { null }, bio)
+            if (name.isNotBlank()) openArtist.value = key.copy(name = name.trim())
+        }
+    }
+
+    fun adminArtistPhoto(key: ArtistKey, uri: Uri) {
+        val sid = serverArtistId(key.id) ?: return
+        artistAction("Фото обновлено") {
+            val bytes = withContext(Dispatchers.IO) { app.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
+                ?: throw IOException("Не удалось прочитать файл")
+            if (bytes.size > 8 * 1024 * 1024) throw ApiException(413, "Фото больше 8 МБ")
+            client.uploadArtistImage(sid, bytes)
+        }
+    }
+
+    fun adminRemoveArtistPhoto(key: ArtistKey) {
+        val sid = serverArtistId(key.id) ?: return
+        artistAction("Фото удалено") { client.deleteArtistImage(sid) }
+    }
+
+    /** Объединяет этого исполнителя с другим: треки и имена из тегов переходят к выбранному. */
+    fun adminMergeArtist(key: ArtistKey, into: Artist) {
+        val from = serverArtistId(key.id) ?: return
+        val to = serverArtistId(into.id) ?: return
+        artistAction("Исполнители объединены") {
+            client.mergeArtists(from, to)
+            openArtist.value = ArtistKey(into.id, into.name)
+        }
+    }
 }

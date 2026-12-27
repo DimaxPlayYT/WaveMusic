@@ -6,7 +6,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -56,6 +58,7 @@ import com.wavemusic.ui.components.EditTrackDialog
 import com.wavemusic.ui.components.FullPlayerScreen
 import com.wavemusic.ui.components.MiniPlayer
 import com.wavemusic.ui.components.PlaylistEditDialog
+import com.wavemusic.ui.screens.ArtistScreen
 import com.wavemusic.ui.screens.HomeScreen
 import com.wavemusic.ui.screens.LibraryScreen
 import com.wavemusic.ui.screens.ProfileScreen
@@ -79,6 +82,7 @@ fun WaveRoot(vm: WaveViewModel = viewModel()) {
     val waveActive by vm.waveActive.collectAsState()
     val sleepMs by vm.sleepRemainingMs.collectAsState()
     val sleepEnd by vm.sleepEndOfTrack.collectAsState()
+    val openArtist by vm.openArtist.collectAsState()
     var showPlayer by remember { mutableStateOf(false) }
 
     fun goTo(route: String) {
@@ -130,6 +134,14 @@ fun WaveRoot(vm: WaveViewModel = viewModel()) {
         }
 
         AnimatedVisibility(
+            visible = openArtist != null,
+            enter = slideInHorizontally { it } + fadeIn(),
+            exit = slideOutHorizontally { it } + fadeOut(),
+        ) {
+            openArtist?.let { ArtistScreen(vm, it, onClose = { vm.openArtist.value = null }) }
+        }
+
+        AnimatedVisibility(
             visible = showPlayer,
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
@@ -147,6 +159,7 @@ fun WaveRoot(vm: WaveViewModel = viewModel()) {
         }
     }
 
+    BackHandler(enabled = openArtist != null && !showPlayer) { vm.openArtist.value = null }
     BackHandler(enabled = showPlayer) { showPlayer = false }
 
     DialogHost(vm)

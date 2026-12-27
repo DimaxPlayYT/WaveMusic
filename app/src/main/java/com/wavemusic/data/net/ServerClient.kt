@@ -16,8 +16,9 @@ class ApiException(val code: Int, message: String) : Exception(message)
 data class AuthResult(val token: String, val username: String, val isAdmin: Boolean)
 data class ServerTrack(
     val id: String, val title: String, val artist: String?, val album: String?,
-    val genre: String?, val year: Int?, val durationMs: Long?, val size: Long,
+    val genre: String?, val year: Int?, val durationMs: Long?, val size: Long, val artistId: Int?,
 )
+data class ServerArtist(val id: Int, val name: String, val bio: String?, val imageVersion: Long?, val trackCount: Int)
 data class AdminStats(
     val version: String, val users: Int, val tracks: Int, val libraryBytes: Long, val playlists: Int,
     val historyEvents: Int, val musicDir: String, val inviteCode: String, val scanRunning: Boolean, val lastScan: Long?,
@@ -152,6 +153,69 @@ class ServerClient(private val context: Context, private val store: ServerStore)
         JSONObject(call("POST", "/api/admin/invite/rotate")).getString("invite_code")
     }
 
+    // ---------- исполнители ----------
+    suspend fun artists(): List<ServerArtist> = withContext(Dispatchers.IO) {
+        val arr = JSONObject(call("GET", "/api/artists")).getJSONArray("artists")
+        (0 until arr.length()).map {
+            val a = arr.getJSONObject(it)
+            ServerArtist(a.getInt("id"), a.getString("name"), a.str("bio"), a.lng("image_version"), a.getInt("track_count"))
+        }
+    }
+
+    suspend fun updateArtist(id: Int, name: String?, bio: String?) = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+        if (name != null) body.put("name", name)
+        if (bio != null) body.put("bio", bio)
+        call("PUT", "/api/admin/artists/$id", body); Unit
+    }
+
+    suspend fun uploadArtistImage(id: Int, bytes: ByteArray) = withContext(Dispatchers.IO) {
+        val base = store.url ?: throw ApiException(0, "Сервер не настроен")
+        val c = open("POST", "$base/api/admin/artists/$id/image", store.token)
+        try {
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/octet-stream")
+            c.setFixedLengthStreamingMode(bytes.size)
+            c.outputStream.use { it.write(bytes) }
+            val code = c.responseCode
+            if (code !in 200..299) {
+                val text = c.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                throw ApiException(code, errorMessage(code, text))
+            }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    suspend fun deleteArtistImage(id: Int) = withContext(Dispatchers.IO) { call("DELETE", "/api/admin/artists/$id/image"); Unit }
+
+    suspend fun mergeArtists(from: Int, into: Int) = withContext(Dispatchers.IO) {
+        call("POST", "/api/admin/artists/$from/merge", JSONObject().put("into_id", into)); Unit
+    }
+
+    /** Фото исполнителя с учётом версии: после смены фото администратором грузится новое. */
+    suspend fun artistImageFile(id: Int, version: Long): File? = withContext(Dispatchers.IO) {
+        val dir = File(context.filesDir, "covers").apply { mkdirs() }
+        val file = File(dir, "artist_${id}_$version.jpg")
+        if (file.exists()) return@withContext file
+        val base = store.url ?: return@withContext null
+        try {
+            val c = open("GET", "$base/api/artists/$id/image", store.token)
+            try {
+                if (c.responseCode == 200) {
+                    c.inputStream.use { i -> file.outputStream().use { i.copyTo(it) } }
+                    // старые версии фото этого исполнителя больше не нужны
+                    dir.listFiles()?.filter { it.name.startsWith("artist_${id}_") && it != file }?.forEach { it.delete() }
+                    file
+                } else null
+            } finally {
+                c.disconnect()
+            }
+        } catch (e: IOException) {
+            null
+        }
+    }
+
     // ---------- каталог ----------
     suspend fun tracks(): List<ServerTrack> = withContext(Dispatchers.IO) {
         val out = ArrayList<ServerTrack>()
@@ -164,7 +228,7 @@ class ServerClient(private val context: Context, private val store: ServerStore)
                 val t = arr.getJSONObject(i)
                 out += ServerTrack(
                     t.getString("id"), t.getString("title"), t.str("artist"), t.str("album"), t.str("genre"),
-                    t.lng("year")?.toInt(), t.lng("duration_ms"), t.optLong("size"),
+                    t.lng("year")?.toInt(), t.lng("duration_ms"), t.optLong("size"), t.lng("artist_id")?.toInt(),
                 )
             }
             offset += arr.length()

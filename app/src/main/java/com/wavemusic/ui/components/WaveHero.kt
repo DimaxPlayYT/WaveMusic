@@ -47,6 +47,7 @@ fun WaveHero(vm: WaveViewModel, modifier: Modifier = Modifier) {
     val ps by vm.player.state.collectAsState()
     val liked by vm.likedIds.collectAsState()
     val message by vm.importMessage.collectAsState()
+    val waveTitle by vm.waveTitle.collectAsState()
 
     val playing = active && ps.isPlaying
     val cur = ps.current
@@ -59,7 +60,8 @@ fun WaveHero(vm: WaveViewModel, modifier: Modifier = Modifier) {
             androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color(0x99000000)))
         ))
         Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("Моя волна", style = MaterialTheme.typography.headlineMedium, color = white)
+            Text(if (active) waveTitle else "Моя волна", style = MaterialTheme.typography.headlineMedium, color = white,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 when {
                     count == 0 -> "Добавьте музыку, и волна подстроится под вас"

@@ -19,6 +19,8 @@ data class Artist(
     @PrimaryKey val id: String,
     val name: String,
     val imageUri: String? = null,
+    val bio: String? = null,
+    val updatedAt: Long? = null,
 )
 
 @Entity(tableName = "albums", indices = [Index("artistId")])

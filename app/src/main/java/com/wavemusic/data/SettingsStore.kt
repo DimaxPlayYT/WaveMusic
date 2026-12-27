@@ -22,6 +22,8 @@ data class AppSettings(
     val searchHistory: List<String> = emptyList(),
     val eqEnabled: Boolean = false,
     val eqLevels: List<Int> = emptyList(),
+    val wifiOnlyDownloads: Boolean = true,
+    val autoDownloadLikes: Boolean = false,
 )
 
 /** Настройки приложения (тема, имя, эквалайзер, история поиска). */
@@ -34,6 +36,8 @@ class SettingsStore(private val context: Context) {
     private val kHistory = stringPreferencesKey("search_history")
     private val kEqOn = booleanPreferencesKey("eq_on")
     private val kEqLevels = stringPreferencesKey("eq_levels")
+    private val kWifiOnly = booleanPreferencesKey("wifi_only_downloads")
+    private val kAutoLikes = booleanPreferencesKey("auto_download_likes")
 
     val flow: Flow<AppSettings> = context.settingsDataStore.data.map { p ->
         AppSettings(
@@ -45,6 +49,8 @@ class SettingsStore(private val context: Context) {
             searchHistory = (p[kHistory] ?: "").split('\n').filter { it.isNotBlank() },
             eqEnabled = p[kEqOn] ?: false,
             eqLevels = (p[kEqLevels] ?: "").split(',').mapNotNull { it.trim().toIntOrNull() },
+            wifiOnlyDownloads = p[kWifiOnly] ?: true,
+            autoDownloadLikes = p[kAutoLikes] ?: false,
         )
     }
 
@@ -56,6 +62,9 @@ class SettingsStore(private val context: Context) {
     suspend fun setEq(enabled: Boolean, levels: List<Int>) {
         context.settingsDataStore.edit { it[kEqOn] = enabled; it[kEqLevels] = levels.joinToString(",") }
     }
+
+    suspend fun setWifiOnly(v: Boolean) { context.settingsDataStore.edit { it[kWifiOnly] = v } }
+    suspend fun setAutoDownloadLikes(v: Boolean) { context.settingsDataStore.edit { it[kAutoLikes] = v } }
 
     suspend fun addSearch(q: String) {
         val query = q.trim()

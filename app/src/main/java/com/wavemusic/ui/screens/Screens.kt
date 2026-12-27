@@ -3,6 +3,7 @@ package com.wavemusic.ui.screens
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,12 +24,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.wavemusic.ui.WaveViewModel
+import com.wavemusic.ui.components.ArtistAvatar
 import com.wavemusic.ui.components.EmptyState
+import com.wavemusic.ui.components.ShelfHeader
+import com.wavemusic.ui.components.TrackCard
+import com.wavemusic.ui.components.buildArtistItems
 import com.wavemusic.ui.components.WaveHero
 import com.wavemusic.ui.theme.glass
 import java.util.Calendar
@@ -47,16 +53,15 @@ private fun greeting(): String = when (Calendar.getInstance().get(Calendar.HOUR_
 @Composable
 fun HomeScreen(vm: WaveViewModel, onOpenServer: () -> Unit) {
     val tracks by vm.tracks.collectAsState()
-    val recent by vm.recentTracks.collectAsState()
+    val shelves by vm.shelves.collectAsState()
+    val artists by vm.artists.collectAsState()
     val session by vm.serverSession.collectAsState()
     val settings by vm.settings.collectAsState()
-    val liked by vm.likedIds.collectAsState()
-    val disliked by vm.dislikedIds.collectAsState()
+    val online by vm.isOnline.collectAsState()
     val downloaded by vm.downloadedIds.collectAsState()
 
     val name = settings.displayName.ifBlank { session?.username ?: "" }
-    val (title, list) = if (recent.isNotEmpty()) "Недавно прослушанные" to recent.take(10)
-    else "Новые добавления" to tracks.take(10)
+    val artistItems = remember(tracks, artists) { buildArtistItems(tracks, artists).take(15) }
 
     LazyColumn(Modifier.fillMaxSize()) {
         item {
@@ -65,7 +70,18 @@ fun HomeScreen(vm: WaveViewModel, onOpenServer: () -> Unit) {
                 style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(16.dp),
             )
         }
-        item { WaveHero(vm, Modifier.padding(horizontal = 16.dp)) }
+        if (!online) {
+            item {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).glass(RoundedCornerShape(16.dp)).padding(12.dp)) {
+                    Text("Офлайн-режим", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Доступны локальные и скачанные треки: ${tracks.count { it.availableOffline }} из ${tracks.size}.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        item { WaveHero(vm, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
         if (session == null) {
             item {
                 Column(
@@ -83,10 +99,53 @@ fun HomeScreen(vm: WaveViewModel, onOpenServer: () -> Unit) {
         }
         if (tracks.isEmpty()) {
             item { EmptyState("Здесь пока тихо", "Подключите сервер или добавьте музыку с телефона в «Медиатеке».", Modifier.padding(top = 24.dp)) }
-        } else {
-            item { Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(16.dp, 20.dp, 16.dp, 4.dp)) }
-            itemsIndexed(list, key = { _, t -> "home_" + t.id }) { i, _ ->
-                TrackItemRow(vm, list, i, liked, disliked, downloaded)
+        }
+
+        // полки: подборка дня, «если вам нравится…», давно не слушали, новое, часто слушаете, недавние, скачано
+        shelves.forEach { shelf ->
+            item(key = "shelf_${shelf.id}") {
+                Column {
+                    ShelfHeader(shelf.title, shelf.subtitle)
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        itemsIndexed(shelf.tracks, key = { _, t -> t.id }) { i, t ->
+                            TrackCard(t, available = online || t.availableOffline, onClick = { vm.play(shelf.tracks, i) })
+                        }
+                    }
+                }
+            }
+            // исполнители — после первой полки, как вторая «витрина»
+            if (shelf.id == "daily" && artistItems.isNotEmpty()) {
+                item(key = "artists") {
+                    Column {
+                        ShelfHeader("Исполнители", "Нажмите, чтобы увидеть все песни")
+                        LazyRow(contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            items(artistItems, key = { it.key.id ?: "local:" + it.key.name }) { a ->
+                                ArtistAvatar(a.key.name, a.imageUri, "${a.trackCount} тр.", 92.dp,
+                                    onClick = { vm.openArtist.value = a.key })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (shelves.none { it.id == "daily" } && artistItems.isNotEmpty()) {
+            item(key = "artists") {
+                Column {
+                    ShelfHeader("Исполнители")
+                    LazyRow(contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        items(artistItems, key = { it.key.id ?: "local:" + it.key.name }) { a ->
+                            ArtistAvatar(a.key.name, a.imageUri, "${a.trackCount} тр.", 92.dp, onClick = { vm.openArtist.value = a.key })
+                        }
+                    }
+                }
+            }
+        }
+        if (tracks.isNotEmpty()) {
+            item {
+                TextButton(onClick = { vm.refreshShelves() }, modifier = Modifier.padding(8.dp)) { Text("Обновить подборки") }
             }
         }
     }

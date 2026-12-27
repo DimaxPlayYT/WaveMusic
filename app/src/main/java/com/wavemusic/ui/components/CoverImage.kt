@@ -31,6 +31,10 @@ import kotlinx.coroutines.withContext
 object CoverCache {
     private val cache = LruCache<String, ImageBitmap>(80)
     private const val REMOTE = "wave-server-cover:"
+    private const val REMOTE_ARTIST = "wave-server-artist:"
+
+    /** Загрузчик фото исполнителей: «id:версия» → файл. */
+    var remoteArtist: (suspend (String) -> java.io.File?)? = null
 
     fun clear() { cache.evictAll() }
 
@@ -40,7 +44,11 @@ object CoverCache {
     suspend fun load(path: String): ImageBitmap? {
         cache.get(path)?.let { return it }
         val file: java.io.File? =
-            if (path.startsWith(REMOTE)) remote?.invoke(path.removePrefix(REMOTE)) else java.io.File(path)
+            when {
+                path.startsWith(REMOTE_ARTIST) -> remoteArtist?.invoke(path.removePrefix(REMOTE_ARTIST))
+                path.startsWith(REMOTE) -> remote?.invoke(path.removePrefix(REMOTE))
+                else -> java.io.File(path)
+            }
         if (file == null) return null
         val bmp = withContext(Dispatchers.IO) {
             runCatching {

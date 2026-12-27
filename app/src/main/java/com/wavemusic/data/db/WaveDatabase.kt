@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.wavemusic.data.model.Album
 import com.wavemusic.data.model.Artist
 import com.wavemusic.data.model.Download
@@ -21,7 +23,7 @@ import com.wavemusic.data.model.Track
         PlaylistTrack::class, Favorite::class, ListeningHistory::class,
         Download::class, MusicSource::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class WaveDatabase : RoomDatabase() {
@@ -31,9 +33,20 @@ abstract class WaveDatabase : RoomDatabase() {
     abstract fun historyDao(): HistoryDao
     abstract fun sourceDao(): SourceDao
     abstract fun downloadDao(): DownloadDao
+    abstract fun artistDao(): ArtistDao
 
     companion object {
         fun create(context: Context): WaveDatabase =
-            Room.databaseBuilder(context, WaveDatabase::class.java, "wave.db").build()
+            Room.databaseBuilder(context, WaveDatabase::class.java, "wave.db")
+                .addMigrations(MIGRATION_1_2)
+                .build()
+    }
+}
+
+/** 1 → 2: у исполнителей появились описание и время обновления. */
+val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE artists ADD COLUMN bio TEXT")
+        db.execSQL("ALTER TABLE artists ADD COLUMN updatedAt INTEGER")
     }
 }

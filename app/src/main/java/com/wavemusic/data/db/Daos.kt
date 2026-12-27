@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import com.wavemusic.data.model.Artist
 import com.wavemusic.data.model.Download
 import com.wavemusic.data.model.Favorite
 import com.wavemusic.data.model.ListeningHistory
@@ -13,6 +14,7 @@ import com.wavemusic.data.model.PlaylistTrack
 import com.wavemusic.data.model.Track
 import kotlinx.coroutines.flow.Flow
 
+data class HistoryEvent(val trackId: String, val playedAt: Long, val listenedMs: Long, val skipped: Boolean)
 data class PlaylistCount(val playlistId: String, val cnt: Int)
 data class HistoryStat(val trackId: String, val plays: Int, val skips: Int, val listened: Long, val lastPlayed: Long)
 data class TrackPlaylistCount(val trackId: String, val c: Int)
@@ -47,11 +49,14 @@ interface TrackDao {
     @Query("DELETE FROM tracks WHERE id = :id")
     suspend fun delete(id: String)
 
+    @Query("SELECT * FROM tracks WHERE id = :id")
+    suspend fun getById(id: String): Track?
+
     @Query("SELECT id FROM tracks WHERE sourceId = 'server'")
     suspend fun serverTrackIds(): List<String>
 
-    @Query("UPDATE tracks SET title = :title, artistName = :artist, albumTitle = :album, genre = :genre, year = :year, durationMs = :duration, searchKey = :key WHERE id = :id")
-    suspend fun updateServerMeta(id: String, title: String, artist: String?, album: String?, genre: String?, year: Int?, duration: Long?, key: String)
+    @Query("UPDATE tracks SET title = :title, artistName = :artist, albumTitle = :album, genre = :genre, year = :year, durationMs = :duration, searchKey = :key, artistId = :artistId WHERE id = :id")
+    suspend fun updateServerMeta(id: String, title: String, artist: String?, album: String?, genre: String?, year: Int?, duration: Long?, key: String, artistId: String?)
 
     @Query("DELETE FROM tracks WHERE id IN (:ids)")
     suspend fun deleteByIds(ids: List<String>)
@@ -164,6 +169,9 @@ interface HistoryDao {
     @Query("SELECT trackId, COUNT(*) AS plays, SUM(CASE WHEN skipped = 1 THEN 1 ELSE 0 END) AS skips, SUM(listenedMs) AS listened, MAX(playedAt) AS lastPlayed FROM listening_history GROUP BY trackId")
     fun observeStats(): Flow<List<HistoryStat>>
 
+    @Query("SELECT trackId, playedAt, listenedMs, skipped FROM listening_history ORDER BY playedAt DESC LIMIT :limit")
+    suspend fun events(limit: Int): List<HistoryEvent>
+
     @Insert
     suspend fun insert(entry: ListeningHistory)
 
@@ -178,4 +186,22 @@ interface SourceDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIfAbsent(source: MusicSource)
+}
+
+@Dao
+interface ArtistDao {
+    @Query("SELECT * FROM artists ORDER BY name COLLATE NOCASE")
+    fun observeAll(): Flow<List<Artist>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(artists: List<Artist>)
+
+    @Query("SELECT id FROM artists")
+    suspend fun ids(): List<String>
+
+    @Query("DELETE FROM artists WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
+
+    @Query("DELETE FROM artists")
+    suspend fun deleteAll()
 }

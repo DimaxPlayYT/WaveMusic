@@ -2,6 +2,7 @@ package com.wavemusic.data.net
 
 import android.content.Context
 import com.wavemusic.data.db.WaveDatabase
+import com.wavemusic.data.model.Artist
 import com.wavemusic.data.model.Favorite
 import com.wavemusic.data.model.Playlist
 import com.wavemusic.data.model.PlaylistTrack
@@ -15,6 +16,8 @@ import java.io.File
 
 const val SERVER_PREFIX = "srv:"
 const val SERVER_COVER_PREFIX = "wave-server-cover:"
+const val SERVER_ARTIST_PREFIX = "wave-server-artist:"
+const val SERVER_ARTIST_ID = "srvA:"
 
 /**
  * Синхронизация с сервером. Изменения (лайки, история, плейлисты) сначала пишутся в очередь на диске
@@ -116,6 +119,7 @@ class ServerSync(
     suspend fun syncAll(): Int = syncLock.withLock {
         flush()
         val n = syncLibrary()
+        syncArtists()
         syncLikes()
         syncPlaylists()
         flush()
@@ -130,13 +134,13 @@ class ServerSync(
                 Track(
                     id = SERVER_PREFIX + it.id, title = it.title, artistName = it.artist, albumTitle = it.album,
                     genre = it.genre, year = it.year, durationMs = it.durationMs,
-                    coverUri = SERVER_COVER_PREFIX + it.id,
+                    coverUri = SERVER_COVER_PREFIX + it.id, artistId = it.artistId?.let { a -> SERVER_ARTIST_ID + a },
                     sourceId = "server", sourceUri = "wave-server:${it.id}", availableOffline = false,
                 )
             }
             val res = dao.insertAll(tracks)
             tracks.forEachIndexed { i, t ->
-                if (res[i] == -1L) dao.updateServerMeta(t.id, t.title, t.artistName, t.albumTitle, t.genre, t.year, t.durationMs, t.searchKey)
+                if (res[i] == -1L) dao.updateServerMeta(t.id, t.title, t.artistName, t.albumTitle, t.genre, t.year, t.durationMs, t.searchKey, t.artistId)
             }
         }
         val keep = remote.map { SERVER_PREFIX + it.id }.toHashSet()
@@ -144,6 +148,20 @@ class ServerSync(
         stale.chunked(400).forEach { dao.deleteByIds(it) }
         stale.forEach { File(ctx.filesDir, "downloads/${sid(it)}.bin").delete() }
         remote.size
+    }
+
+    private suspend fun syncArtists() = withContext(Dispatchers.IO) {
+        val remote = client.artists()
+        val dao = db.artistDao()
+        dao.upsertAll(remote.map {
+            Artist(
+                id = SERVER_ARTIST_ID + it.id, name = it.name,
+                imageUri = it.imageVersion?.let { v -> "$SERVER_ARTIST_PREFIX${it.id}:$v" },
+                bio = it.bio, updatedAt = System.currentTimeMillis(),
+            )
+        })
+        val keep = remote.map { SERVER_ARTIST_ID + it.id }.toHashSet()
+        dao.ids().filter { it !in keep }.chunked(400).forEach { dao.deleteByIds(it) }
     }
 
     private suspend fun syncLikes() = withContext(Dispatchers.IO) {
