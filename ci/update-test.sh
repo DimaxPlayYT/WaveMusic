@@ -6,10 +6,20 @@ if [[ ! -w /dev/kvm ]]; then
   sudo chgrp "$(id -gn)" /dev/kvm
   sudo chmod g+rw /dev/kvm
 fi
+export ANDROID_USER_HOME="$HOME/.android"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 img='system-images;android-34;google_apis;x86_64'
 sdkmanager --install 'emulator' "$img" > "$RUNNER_TEMP/sdk.log"
-echo no | avdmanager create avd -f -n wave_test -k "$img" --device pixel_5
-emulator -avd wave_test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 -cores 2 > "$RUNNER_TEMP/emu.log" 2>&1 &
+avd="$ANDROID_AVD_HOME/wave_test.avd"
+echo no | avdmanager create avd -f -n wave_test -p "$avd" -k "$img" --device pixel_5
+test -f "$avd/config.ini"
+if [[ ! -f "$ANDROID_AVD_HOME/wave_test.ini" ]]; then
+  printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$avd" > "$ANDROID_AVD_HOME/wave_test.ini"
+fi
+emulator -list-avds | grep -x wave_test
+emulator -avd wave_test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -no-metrics -memory 2048 -cores 2 > "$RUNNER_TEMP/emu.log" 2>&1 &
+emu_pid=$!
 cleanup() {
   if [[ $? != 0 ]]; then
     tail -60 "$RUNNER_TEMP/emu.log"
@@ -18,8 +28,11 @@ cleanup() {
   timeout 10 adb emu kill || true
 }
 trap cleanup EXIT
+sleep 6
+kill -0 "$emu_pid"
 GITHUB_RUN_NUMBER=1 gradle :app:assembleDebug --max-workers=2
-timeout 230 bash -c 'adb wait-for-device; until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == "1" ]]; do sleep 2; done'
+kill -0 "$emu_pid"
+timeout 150 bash -c 'adb wait-for-device; until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == "1" ]]; do sleep 2; done'
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell settings put global animator_duration_scale 0
