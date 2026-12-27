@@ -63,7 +63,7 @@ import com.wavemusic.ui.components.ConfirmDialog
 import com.wavemusic.ui.theme.AccentPresets
 import com.wavemusic.ui.theme.glass
 
-private const val APP_VERSION = "0.7.0"
+private const val APP_VERSION = "0.8.0"
 
 private fun formatDuration(ms: Long): String {
     val min = ms / 60_000
