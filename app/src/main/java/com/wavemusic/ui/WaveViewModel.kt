@@ -497,7 +497,13 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
             val t = title.trim().ifEmpty { track.title }
             val a = artist.trim().ifEmpty { null }
             val al = album.trim().ifEmpty { null }
-            db.trackDao().updateInfo(track.id, t, a, al, cover, Track.buildSearchKey(t, a, al))
+            if (track.sourceId == "server") {
+                try {
+                    client.updateTrack(track.id.removePrefix("srv:"), t, a, al)
+                    sync.syncAll()
+                    importMessage.value = "Изменения сохранены на сервере"
+                } catch (e: Exception) { importMessage.value = friendly(e) }
+            } else db.trackDao().updateInfo(track.id, t, a, al, cover, Track.buildSearchKey(t, a, al))
         }
     }
 

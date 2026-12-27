@@ -69,6 +69,7 @@ data class TrackMenu(
     val onRemove: () -> Unit,
     val onGoToArtist: (() -> Unit)? = null,
     val onRadio: (() -> Unit)? = null,
+    val admin: Boolean = false,
 )
 
 @Composable
@@ -123,6 +124,7 @@ fun TrackRow(
                     }
                     DropdownMenuItem(text = { Text("В плейлист") }, onClick = { open = false; menu.onAddToPlaylist() })
                     if (menu.isServer) {
+                        if (menu.admin) DropdownMenuItem(text = { Text("Изменить на сервере") }, onClick = { open = false; menu.onEdit() })
                         if (menu.downloaded) DropdownMenuItem(text = { Text("Удалить загрузку") }, onClick = { open = false; menu.onDeleteDownload() })
                         else DropdownMenuItem(text = { Text("Скачать на телефон") }, onClick = { open = false; menu.onDownload() })
                     } else {

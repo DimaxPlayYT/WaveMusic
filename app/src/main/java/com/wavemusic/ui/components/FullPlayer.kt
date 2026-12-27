@@ -87,6 +87,7 @@ fun FullPlayerScreen(
     onDismiss: () -> Unit,
 ) {
     val state by player.state.collectAsState()
+    var showLyrics by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var pos by remember { mutableLongStateOf(0L) }
     var dragging by remember { mutableStateOf(false) }
@@ -128,12 +129,19 @@ fun FullPlayerScreen(
                     color = white, style = MaterialTheme.typography.titleSmall,
                     textAlign = TextAlign.Center, modifier = Modifier.weight(1f),
                 )
-                IconButton({ showQueue = !showQueue }) {
+                androidx.compose.material3.TextButton(onClick = { showLyrics = !showLyrics; showQueue = false }) {
+                    Text(if (showLyrics) "Обложка" else "Текст", color = white)
+                }
+                IconButton({ showQueue = !showQueue; showLyrics = false }) {
                     Icon(if (showQueue) Icons.Filled.Close else Icons.Filled.QueueMusic, "Очередь", tint = white)
                 }
             }
 
-            if (showQueue) {
+            if (showLyrics && state.current != null) {
+                androidx.compose.runtime.key(state.current?.id) {
+                    LyricsPane(state.current!!.id, pos, player::seekTo, Modifier.fillMaxWidth().weight(1f))
+                }
+            } else if (showQueue) {
                 LazyColumn(Modifier.weight(1f).padding(top = 8.dp)) {
                     itemsIndexed(state.queue) { i, item ->
                         Row(Modifier.fillMaxWidth().clickable { player.jumpTo(i) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -104,7 +104,7 @@ def create_app(cfg: dict) -> FastAPI:
         return {
             "id": r["id"], "title": r["title"], "artist": r["artist"], "album": r["album"],
             "genre": r["genre"], "year": r["year"], "duration_ms": r["duration_ms"],
-            "size": r["size"], "updated_at": r["mtime"],
+            "size": r["size"], "updated_at": r["mtime"], "artist_id": r["artist_id"],
         }
 
     def make_session(conn, user_id: int, device: Optional[str]) -> str:
@@ -122,6 +122,7 @@ def create_app(cfg: dict) -> FastAPI:
 
     @app.post("/api/auth/register")
     def register(body: RegisterIn, request: Request, conn=Depends(get_conn)):
+        conn.execute("BEGIN IMMEDIATE")
         count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if count > 0 and not hmac.compare_digest(body.invite_code or "", cfg["invite_code"]):
             raise HTTPException(403, "Нужен верный код приглашения")
@@ -190,6 +191,16 @@ def create_app(cfg: dict) -> FastAPI:
         if music_dir.resolve() not in path.parents or not path.is_file():
             raise HTTPException(404, "Файл недоступен")
         return row, path
+
+    def admin(user=Depends(current_user)):
+        if not user["is_admin"]:
+            raise HTTPException(403, "Только администратор")
+        return user
+
+    from .catalog import register_catalog
+    from .accounts import register_accounts
+    register_catalog(app, get_conn, current_user, admin, _track_path, data_dir, music_dir)
+    register_accounts(app, get_conn, current_user, admin, cfg, scanner)
 
     @app.get("/api/tracks/{tid}/stream")
     def stream(tid: str, request: Request, user=Depends(current_user), conn=Depends(get_conn)):

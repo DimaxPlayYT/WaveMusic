@@ -237,6 +237,16 @@ class ServerClient(private val context: Context, private val store: ServerStore)
         out
     }
 
+    suspend fun lyrics(id: String): String = withContext(Dispatchers.IO) {
+        JSONObject(call("GET", "/api/tracks/$id/lyrics")).optString("text")
+    }
+
+    suspend fun updateTrack(id: String, title: String, artist: String?, album: String?) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("title", title).put("artist", artist ?: "").put("album", album ?: "")
+        call("PUT", "/api/admin/tracks/$id", body)
+        Unit
+    }
+
     // ---------- лайки ----------
     suspend fun likes(): List<ServerLike> = withContext(Dispatchers.IO) {
         val arr = JSONObject(call("GET", "/api/likes")).getJSONArray("likes")

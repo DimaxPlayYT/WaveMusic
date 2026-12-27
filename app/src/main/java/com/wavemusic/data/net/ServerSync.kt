@@ -119,7 +119,7 @@ class ServerSync(
     suspend fun syncAll(): Int = syncLock.withLock {
         flush()
         val n = syncLibrary()
-        syncArtists()
+        try { syncArtists() } catch (e: ApiException) { if (e.code != 404) throw e }
         syncLikes()
         syncPlaylists()
         flush()

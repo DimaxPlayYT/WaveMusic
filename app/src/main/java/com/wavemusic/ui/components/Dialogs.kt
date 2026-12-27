@@ -86,7 +86,7 @@ fun EditTrackDialog(
                 OutlinedTextField(title, { title = it }, label = { Text("Название") }, singleLine = true)
                 OutlinedTextField(artist, { artist = it }, label = { Text("Исполнитель") }, singleLine = true, modifier = Modifier.padding(top = 8.dp))
                 OutlinedTextField(album, { album = it }, label = { Text("Альбом") }, singleLine = true, modifier = Modifier.padding(top = 8.dp))
-                OutlinedButton(onClick = { picker.launch(arrayOf("image/*")) }, modifier = Modifier.padding(top = 8.dp)) {
+                if (track.sourceId != "server") OutlinedButton(onClick = { picker.launch(arrayOf("image/*")) }, modifier = Modifier.padding(top = 8.dp)) {
                     Text(if (cover == null) "Выбрать обложку" else "Обложка выбрана")
                 }
             }

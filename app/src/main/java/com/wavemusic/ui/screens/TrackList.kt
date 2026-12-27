@@ -53,6 +53,7 @@ fun TrackItemRow(
             onToggleDislike = { vm.toggleDislike(t.id) },
             onAddToPlaylist = { vm.dialog.value = UiDialog.AddToPlaylist(t.id) },
             isServer = t.sourceId == "server",
+            admin = vm.serverSession.collectAsState().value?.isAdmin == true,
             downloaded = t.id in downloaded,
             onDownload = { vm.download(listOf(t)) },
             onDeleteDownload = { vm.deleteDownload(t.id) },

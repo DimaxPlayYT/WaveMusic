@@ -68,6 +68,12 @@ class WaveTest {
         assertEquals(tracks[50], engine.recommend(tracks, tracks, stats, 1, seed = seed).first())
     }
 
+    @Test fun captions() {
+        val lines = com.wavemusic.player.Lyrics.parse("[offset:50]\n[00:02.3][00:01.25]one\n[01:00]two")
+        assertEquals(listOf(1200L, 2250L, 59950L), lines.map { it.ms })
+        assertEquals(-1L, com.wavemusic.player.Lyrics.parse("plain").single().ms)
+    }
+
     @Test fun typoSearch() {
         val song = tracks[0].copy(title = "Зелёный свет", searchKey = "зелёный свет группа")
         for (q in listOf("зеленый", "свте", "група", "ГРУППА свет", "зелленый"))

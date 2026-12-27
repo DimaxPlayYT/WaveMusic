@@ -117,3 +117,37 @@ def test_mojibake():
     assert fix_mojibake("Beyoncé") == "Beyoncé"
     assert fix_mojibake("Mötley Crüe") == "Mötley Crüe"
     assert fix_mojibake("Михаил Круг") == "Михаил Круг"
+
+
+def test_account_catalog_and_lyrics(tmp_path):
+    music = tmp_path / "music"
+    wav = music / "Singer - Track.wav"
+    make_wav(wav)
+    wav.with_suffix(".lrc").write_text("[00:00.5]line", encoding="utf-8")
+    app = create_app({"music_dir": str(music), "data_dir": str(tmp_path / "data"), "invite_code": "hello"})
+    with TestClient(app) as c:
+        def register(name):
+            res = c.post("/api/auth/register", json=dict(username=name, password="sample1", invite_code="hello"))
+            return {"Authorization": "Bearer " + res.json()["token"]}
+        root, guest = register("owner"), register("guest")
+        for _ in range(100):
+            tracks = c.get("/api/tracks", headers=guest).json()["tracks"]
+            if tracks:
+                break
+            time.sleep(.03)
+        track = tracks[0]
+        tid, aid = track["id"], track["artist_id"]
+        assert c.get("/api/artists", headers=guest).json()["artists"][0]["id"] == aid
+        assert c.get(f"/api/tracks/{tid}/lyrics").status_code == 401
+        assert c.get(f"/api/tracks/{tid}/lyrics", headers=guest).json()["text"].endswith("line")
+        assert c.get("/api/admin/users", headers=guest).status_code == 403
+        assert c.get("/api/admin/stats", headers=root).json()["users"] == 2
+        assert c.delete("/api/admin/users/1", headers=root).status_code == 400
+        path = f"/api/admin/tracks/{tid}"
+        body = dict(title="Update", artist="Other", album="Sky")
+        assert c.put(path, headers=guest, json=body).status_code == 403
+        assert c.put(path, headers=root, json=body).status_code == 200
+        assert c.get("/api/search?q=update", headers=guest).json()["tracks"][0]["id"] == tid
+        assert wav.exists()
+        assert c.post("/api/auth/logout_all", headers=guest).status_code == 200
+        assert c.get("/api/me", headers=guest).status_code == 401
