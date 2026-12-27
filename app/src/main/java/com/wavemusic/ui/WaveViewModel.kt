@@ -524,7 +524,8 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun clearHistory() {
-        viewModelScope.launch { db.historyDao().clear() }
+        sync.markHistoryCleared()
+        viewModelScope.launch { db.historyDao().clear(); tune(); refreshShelves() }
     }
 
     // ---------- сервер ----------
@@ -647,6 +648,8 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     fun setDisplayName(n: String) { viewModelScope.launch { settingsStore.setName(n) } }
     fun setWifiOnly(v: Boolean) { viewModelScope.launch { settingsStore.setWifiOnly(v) } }
     fun setAutoDownloadLikes(v: Boolean) { viewModelScope.launch { settingsStore.setAutoDownloadLikes(v) } }
+    fun setFade(seconds: Int) { viewModelScope.launch { settingsStore.setFade(seconds) } }
+    fun setRate(kbps: Int) { viewModelScope.launch { settingsStore.setRate(kbps) } }
     fun setMood(m: WaveMood) {
         waveMood.value = m
         tune()
@@ -682,12 +685,13 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
         sleepJob = null
         sleepRemainingMs.value = null
         sleepEndOfTrack.value = false
+        com.wavemusic.player.PlaybackOptions.stopAfterTrack = false
     }
 
     fun startSleepTimer(minutes: Int) {
         cancelSleep()
         val end = SystemClock.elapsedRealtime() + minutes * 60_000L
-        sleepJob = waveApp.appScope.launch {
+        sleepJob = waveApp.appScope.launch(Dispatchers.Main.immediate) {
             while (true) {
                 val left = end - SystemClock.elapsedRealtime()
                 if (left <= 0) break
@@ -702,16 +706,26 @@ class WaveViewModel(private val app: Application) : AndroidViewModel(app) {
     fun sleepAfterThisTrack() {
         cancelSleep()
         sleepEndOfTrack.value = true
+        com.wavemusic.player.PlaybackOptions.stopAfterTrack = true
         val startId = player.state.value.current?.id
-        sleepJob = waveApp.appScope.launch {
+        sleepJob = waveApp.appScope.launch(Dispatchers.Main.immediate) {
             player.state.first { it.current?.id != startId || it.queue.isEmpty() }
             player.pause()
             sleepEndOfTrack.value = false
+            com.wavemusic.player.PlaybackOptions.stopAfterTrack = false
         }
     }
 
     // ---------- данные ----------
-    fun resetDislikes() { viewModelScope.launch { db.favoriteDao().clearDislikes() } }
+    fun resetDislikes() {
+        viewModelScope.launch {
+            val hidden = db.favoriteDao().all().filter { !it.liked }
+            db.favoriteDao().clearDislikes()
+            hidden.forEach { sync.enqueueLike(it.trackId, null) }
+            kickFlush()
+            tune()
+        }
+    }
 
     fun clearCoverCache() {
         viewModelScope.launch(Dispatchers.IO) {

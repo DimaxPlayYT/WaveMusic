@@ -151,3 +151,21 @@ def test_account_catalog_and_lyrics(tmp_path):
         assert wav.exists()
         assert c.post("/api/auth/logout_all", headers=guest).status_code == 200
         assert c.get("/api/me", headers=guest).status_code == 401
+
+
+def test_quality_fallback_and_cache(tmp_path, monkeypatch):
+    from wave_server import quality
+    original = tmp_path / "file.wav"
+    make_wav(original)
+    row = dict(size=100000, duration_ms=1000, id="abcd")
+    monkeypatch.setattr(quality.shutil, "which", lambda _: None)
+    assert quality.rendition(tmp_path, original, row, 128) == original
+    monkeypatch.setattr(quality.shutil, "which", lambda _: "ffmpeg")
+    def encode(cmd, **kwargs):
+        assert "128k" in cmd and str(original) in cmd
+        Path(cmd[-1]).write_bytes(b"sample-output")
+    monkeypatch.setattr(quality.subprocess, "run", encode)
+    result = quality.rendition(tmp_path, original, row, 128)
+    assert result != original and result.read_bytes() == b"sample-output"
+    assert quality.rendition(tmp_path, original, row, 128) == result
+    assert quality.rendition(tmp_path, original, row, 0) == original

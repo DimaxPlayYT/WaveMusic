@@ -178,6 +178,9 @@ interface HistoryDao {
     suspend fun events(limit: Int): List<HistoryEvent>
 
     @Insert
+    suspend fun insertAll(entries: List<ListeningHistory>)
+
+    @Insert
     suspend fun insert(entry: ListeningHistory)
 
     @Query("DELETE FROM listening_history")

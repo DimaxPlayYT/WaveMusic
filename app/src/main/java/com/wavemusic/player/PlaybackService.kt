@@ -33,8 +33,10 @@ class ServerResolver(private val context: Context, private val store: ServerStor
         if (local.exists()) return dataSpec.buildUpon().setUri(Uri.fromFile(local)).build()
         val base = store.url ?: throw IOException("Сервер не настроен")
         val token = store.token ?: throw IOException("Нет входа на сервер")
+        val rate = PlaybackOptions.kbps
+        val query = if (rate == 0) "" else "?kbps=$rate"
         return dataSpec.buildUpon()
-            .setUri(Uri.parse("$base/api/tracks/$id/stream"))
+            .setUri(Uri.parse("$base/api/tracks/$id/stream$query"))
             .setHttpRequestHeaders(mapOf("Authorization" to "Bearer $token"))
             .build()
     }
@@ -47,6 +49,7 @@ class ServerResolver(private val context: Context, private val store: ServerStor
 @UnstableApi
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    private var crossfade: Crossfade? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -69,6 +72,10 @@ class PlaybackService : MediaSessionService() {
         player.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) = AudioFx.attach(audioSessionId)
         })
+        crossfade = Crossfade(this, player) {
+            ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(factory))
+                .setAudioAttributes(player.audioAttributes, false).build()
+        }
         session = MediaSession.Builder(this, player).build()
     }
 
@@ -80,6 +87,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        crossfade?.close()
+        crossfade = null
         AudioFx.attach(0)
         session?.run {
             player.release()

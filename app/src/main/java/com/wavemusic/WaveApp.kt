@@ -33,13 +33,14 @@ class WaveApp : Application() {
     val player: PlayerController by lazy {
         PlayerController(this) { trackId, listenedMs, skipped ->
             appScope.launch {
+                val playedAt = System.currentTimeMillis()
                 // трек мог быть удалён из библиотеки — тогда запись просто не сохраняется
                 runCatching {
-                    db.historyDao().insert(ListeningHistory(trackId = trackId, listenedMs = listenedMs, skipped = skipped))
+                    db.historyDao().insert(ListeningHistory(trackId = trackId, playedAt = playedAt, listenedMs = listenedMs, skipped = skipped))
                 }
                 // серверные треки: событие попадает в очередь отправки и уходит, когда есть связь
                 runCatching {
-                    sync.enqueueHistory(trackId, System.currentTimeMillis(), listenedMs, skipped)
+                    sync.enqueueHistory(trackId, playedAt, listenedMs, skipped)
                     if (network.online.value) sync.flush()
                 }
             }
@@ -57,7 +58,11 @@ class WaveApp : Application() {
         }
         Downloads.createChannel(this)
         appScope.launch {
-            settings.flow.collect { AudioFx.desired.value = EqConfig(it.eqEnabled, it.eqLevels) }
+            settings.flow.collect {
+                AudioFx.desired.value = EqConfig(it.eqEnabled, it.eqLevels)
+                com.wavemusic.player.PlaybackOptions.seconds = it.crossfade
+                com.wavemusic.player.PlaybackOptions.kbps = it.streamRate
+            }
         }
         appScope.launch { AudioFx.desired.collect { AudioFx.apply(it) } }
         appScope.launch {

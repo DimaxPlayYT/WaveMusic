@@ -14,6 +14,7 @@ from . import __version__
 from .auth import SESSION_TTL, LoginLimiter, hash_password, new_token, token_hash, verify_password
 from .db import connect, init_db
 from .scanner import Scanner, get_cover
+from .quality import rendition
 
 
 # ---------- модели ----------
@@ -203,8 +204,9 @@ def create_app(cfg: dict) -> FastAPI:
     register_accounts(app, get_conn, current_user, admin, cfg, scanner)
 
     @app.get("/api/tracks/{tid}/stream")
-    def stream(tid: str, request: Request, user=Depends(current_user), conn=Depends(get_conn)):
-        row, path = _track_path(conn, tid)
+    def stream(tid: str, request: Request, kbps: int = 0, user=Depends(current_user), conn=Depends(get_conn)):
+        row, original = _track_path(conn, tid)
+        path = rendition(data_dir, original, row, kbps)
         size = path.stat().st_size
         start, end, status = 0, size - 1, 200
         rng = request.headers.get("range")
@@ -237,7 +239,7 @@ def create_app(cfg: dict) -> FastAPI:
         headers = {"Accept-Ranges": "bytes", "Content-Length": str(length)}
         if status == 206:
             headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-        return StreamingResponse(gen(), status_code=status, media_type=row["mime"], headers=headers)
+        return StreamingResponse(gen(), status_code=status, media_type=("audio/mpeg" if path != original else row["mime"]), headers=headers)
 
     @app.get("/api/tracks/{tid}/cover")
     def cover(tid: str, user=Depends(current_user), conn=Depends(get_conn)):
